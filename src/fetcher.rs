@@ -35,10 +35,17 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
     for (id, fetched) in results {
         match fetched.map(|items| db.upsert_items(user_id, &id, &items)) {
             Ok(Ok(n)) => parts.push(format!("{id}:{n}")),
-            Ok(Err(e)) => parts.push(format!("{id}:ERROR {e}")),
-            Err(e) => parts.push(format!("{id}:ERROR {e}")),
+            Ok(Err(e)) => {
+                tracing::error!(connector = %id, error = %e, "storing items failed");
+                parts.push(format!("{id}:ERROR {e}"));
+            }
+            Err(e) => {
+                tracing::warn!(connector = %id, error = %e, "fetch failed");
+                parts.push(format!("{id}:ERROR {e}"));
+            }
         }
     }
+    tracing::info!(user_id, connectors = parts.len(), "fetch run finished");
     let summary = if parts.is_empty() {
         "no connectors enabled".to_string()
     } else {

@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
+use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::db::Db;
@@ -65,5 +66,6 @@ pub fn router(state: AppState) -> Router {
         .merge(connectors::routes())
         .merge(feed::routes())
         .merge(status::routes())
+        .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
