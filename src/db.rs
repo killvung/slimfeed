@@ -1,6 +1,7 @@
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
+use rusqlite_migration::{Migrations, M};
 use serde_json::Value;
 
 use crate::parsers::ItemDraft;
@@ -14,6 +15,11 @@ pub enum DbError {
 }
 
 pub type DbResult<T> = Result<T, DbError>;
+
+/// Applied in order; progress is tracked in SQLite's `user_version`. Append only.
+fn migrations() -> Migrations<'static> {
+    Migrations::new(vec![M::up(include_str!("../migrations/01_init.sql"))])
+}
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -44,7 +50,7 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
 
 impl Db {
     pub fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         // items is a cache: pre-user_id schemas are dropped rather than migrated.
         let item_cols: Vec<String> = conn
             .prepare("SELECT name FROM pragma_table_info('items')")?
@@ -53,13 +59,7 @@ impl Db {
         if !item_cols.is_empty() && !item_cols.iter().any(|c| c == "user_id") {
             conn.execute_batch("DROP TABLE items")?;
         }
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS user_connectors(user_id INTEGER NOT NULL, connector_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, config_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(user_id, connector_id));
-             CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, source_id TEXT NOT NULL, external_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', author TEXT, body TEXT, published_at TEXT, score INTEGER, fetched_at INTEGER NOT NULL, UNIQUE(user_id, source_id, external_id));
-             CREATE TABLE IF NOT EXISTS fetch_runs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, started_at INTEGER NOT NULL, summary TEXT NOT NULL);"
-        )?;
+        migrations().to_latest(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
