@@ -16,14 +16,17 @@
 		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
 		"test": "vitest run",
 		"test:watch": "vitest",
+		"test:e2e": "playwright test",
 		"gen:api": "cargo run -q --manifest-path ../Cargo.toml --bin gen_openapi > openapi.json && openapi-typescript openapi.json -o src/lib/api/schema.d.ts --empty-objects-unknown"
 	},
 	"devDependencies": {
+		"@playwright/test": "^1.66.1",
 		"@sveltejs/adapter-static": "^4.0.2",
 		"@sveltejs/kit": "^3.6.0",
 		"@sveltejs/vite-plugin-svelte": "^7.4.0",
 		"@testing-library/jest-dom": "^8.0.0",
 		"@testing-library/svelte": "^5.4.2",
+		"@types/node": "^26.6.12",
 		"jsdom": "^27",
 		"openapi-typescript": "^7.13.0",
 		"svelte": "^5.63.0",
