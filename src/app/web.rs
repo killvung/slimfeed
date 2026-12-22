@@ -1,11 +1,28 @@
 use std::borrow::Cow;
 
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
+use axum::Json;
+use rust_embed::RustEmbed;
+
+use super::api::dto::ErrorBody;
+
+/// `allow_missing` keeps the crate building before `frontend/build` exists; [`spa`] then 404s.
+#[derive(RustEmbed)]
+#[folder = "frontend/build"]
+#[allow_missing = true]
+struct Assets;
 
 /// Serves the embedded SvelteKit build for any path no route matched.
-pub async fn spa(_uri: Uri) -> Response {
-    StatusCode::NOT_FOUND.into_response()
+pub async fn spa(uri: Uri) -> Response {
+    let path = uri.path();
+    serve(path.strip_prefix('/').unwrap_or(path), |p| {
+        Assets::get(p).map(|f| Asset {
+            mime: f.metadata.mimetype().to_owned(),
+            bytes: f.data,
+        })
+    })
 }
 
 struct Asset {
@@ -13,8 +30,40 @@ struct Asset {
     mime: String,
 }
 
-fn serve(_path: &str, _lookup: impl Fn(&str) -> Option<Asset>) -> Response {
-    StatusCode::NOT_FOUND.into_response()
+const INDEX: &str = "index.html";
+
+/// `path` is relative to the build root, without a leading `/`.
+fn serve(path: &str, lookup: impl Fn(&str) -> Option<Asset>) -> Response {
+    if path == "api" || path.starts_with("api/") {
+        let body = ErrorBody {
+            error: "not found".into(),
+        };
+        return (StatusCode::NOT_FOUND, Json(body)).into_response();
+    }
+    let path = if path.is_empty() { INDEX } else { path };
+    if let Some(asset) = lookup(path) {
+        let cache = if path.starts_with("_app/immutable/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
+        return asset_response(asset, cache);
+    }
+    match lookup(INDEX) {
+        Some(index) => asset_response(index, "no-cache"),
+        None => (StatusCode::NOT_FOUND, "frontend not built").into_response(),
+    }
+}
+
+fn asset_response(asset: Asset, cache: &'static str) -> Response {
+    (
+        [
+            (CONTENT_TYPE, asset.mime),
+            (CACHE_CONTROL, cache.to_owned()),
+        ],
+        asset.bytes,
+    )
+        .into_response()
 }
 
 #[cfg(test)]
@@ -22,16 +71,15 @@ mod tests {
     use std::collections::HashMap;
 
     use axum::body::to_bytes;
-    use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 
     use super::*;
 
-    const INDEX: &[u8] = b"<!doctype html><title>app</title>";
+    const INDEX_HTML: &[u8] = b"<!doctype html><title>app</title>";
     const IMMUTABLE: &str = "public, max-age=31536000, immutable";
 
     fn files() -> HashMap<&'static str, (&'static [u8], &'static str)> {
         HashMap::from([
-            ("index.html", (INDEX, "text/html")),
+            ("index.html", (INDEX_HTML, "text/html")),
             (
                 "_app/immutable/x.js",
                 (&b"console.log(1)"[..], "text/javascript"),
@@ -85,7 +133,7 @@ mod tests {
     async fn api_prefix_requires_segment_boundary() {
         let (status, _, _, body) = get("apidocs").await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, INDEX);
+        assert_eq!(body, INDEX_HTML);
     }
 
     #[tokio::test]
@@ -119,7 +167,7 @@ mod tests {
             assert_eq!(status, StatusCode::OK, "{path:?}");
             assert_eq!(ct.as_deref(), Some("text/html"), "{path:?}");
             assert_eq!(cc.as_deref(), Some("no-cache"), "{path:?}");
-            assert_eq!(body, INDEX, "{path:?}");
+            assert_eq!(body, INDEX_HTML, "{path:?}");
         }
     }
 
