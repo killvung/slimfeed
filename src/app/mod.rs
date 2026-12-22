@@ -20,14 +20,28 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Outbound fetches are limited to public addresses unless `ALLOW_PRIVATE_FETCH=1`.
     pub fn new(db_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let allow_private = std::env::var("ALLOW_PRIVATE_FETCH").is_ok_and(|v| v == "1");
+        Self::build(db_path, allow_private)
+    }
+
+    /// Lets connectors fetch loopback/private/link-local URLs. Only for trusted setups.
+    pub fn new_allow_private(db_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::build(db_path, true)
+    }
+
+    fn build(db_path: &str, allow_private: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut builder = reqwest::Client::builder()
+            .user_agent("feed-aggregator/0.1 (local personal aggregator; axum)")
+            .timeout(Duration::from_secs(20))
+            .gzip(true);
+        if !allow_private {
+            builder = crate::connectors::public_only(builder);
+        }
         Ok(Self {
             db: Arc::new(Db::open(db_path)?),
-            client: reqwest::Client::builder()
-                .user_agent("feed-aggregator/0.1 (local personal aggregator; axum)")
-                .timeout(Duration::from_secs(20))
-                .gzip(true)
-                .build()?,
+            client: builder.build()?,
         })
     }
 }

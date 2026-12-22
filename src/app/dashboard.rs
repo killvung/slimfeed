@@ -73,10 +73,19 @@ fn render_connectors(defs: &[ConnectorDef], ucs: &[UserConnector]) -> String {
 fn render_feed(items: &[ItemRow]) -> String {
     let mut html = String::new();
     for it in items {
+        let url = it.url.trim();
+        let title = if is_web_url(url) {
+            format!(
+                "<a href=\"{}\" rel=\"noopener noreferrer\">{}</a>",
+                esc(url),
+                esc(&it.title)
+            )
+        } else {
+            esc(&it.title)
+        };
         html.push_str(&format!(
-            "<div class=card><a href=\"{}\">{}</a> <span class=meta>[{}] {} {}</span>{}</div>",
-            esc(&it.url),
-            esc(&it.title),
+            "<div class=card>{} <span class=meta>[{}] {} {}</span>{}</div>",
+            title,
             esc(&it.source_id),
             esc(it.author.as_deref().unwrap_or("")),
             esc(it.published_at.as_deref().unwrap_or("")),
@@ -90,4 +99,9 @@ fn render_feed(items: &[ItemRow]) -> String {
         html = "<p>No items yet — press Fetch now.</p>".into();
     }
     html
+}
+
+fn is_web_url(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://")
 }
