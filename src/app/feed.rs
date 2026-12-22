@@ -21,7 +21,7 @@ async fn fetch_all(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
 ) -> Result<Response, AppError> {
-    let summary = fetcher::fetch_all(&st.db, &st.client, uid).await?;
+    let summary = fetcher::fetch_all(&st.db, &st.client, uid).await?.summary();
     Ok(Redirect::to(&format!("/dashboard?msg={}", percent_encode(&summary))).into_response())
 }
 
