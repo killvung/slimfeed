@@ -11,6 +11,7 @@ function item(overrides: Partial<FeedItem>): FeedItem {
 		url: null,
 		author: null,
 		body: null,
+		description: null,
 		published_at: null,
 		...overrides
 	};
@@ -56,6 +57,26 @@ describe('FeedList', () => {
 		});
 
 		expect(screen.getByText('[reddit] alice 2026-12-01T10:00:00Z')).toBeInTheDocument();
+	});
+
+	it('shows the description as plain text before the body', () => {
+		const { container } = render(FeedList, {
+			items: [item({ description: 'A <b>short</b> teaser', body: 'Full body' })]
+		});
+
+		const description = screen.getByText('A <b>short</b> teaser');
+		expect(description).toHaveClass('description');
+		expect(container.querySelector('b')).toBeNull();
+		const body = screen.getByText('Full body');
+		expect(
+			description.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+	});
+
+	it('renders no description paragraph when there is none', () => {
+		const { container } = render(FeedList, { items: [item({ description: null })] });
+
+		expect(container.querySelector('.description')).toBeNull();
 	});
 
 	it('truncates long bodies to 280 characters', () => {
