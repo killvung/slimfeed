@@ -388,9 +388,13 @@ pub fn parse_wikipedia(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 Some(t) => t,
                 None => continue,
             };
-            let revid = i(p, "revid").map(|n| n.to_string()).unwrap_or_default();
+            // Log entries all have revid 0; rcid is unique per change.
+            let id = i(p, "rcid")
+                .or_else(|| i(p, "revid"))
+                .map(|n| n.to_string())
+                .unwrap_or_default();
             let url = format!("https://en.wikipedia.org/wiki/{}", wiki_title_enc(&title));
-            let mut d = draft(revid, title, url);
+            let mut d = draft(id, title, url);
             d.author = nonempty(s(p, "user"));
             d.published_at = match p.get("timestamp") {
                 Some(Value::String(t)) => nonempty(Some(t.clone())),

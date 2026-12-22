@@ -202,6 +202,20 @@ fn parse_wikipedia_real_timestamp_and_encoded_title() {
 }
 
 #[test]
+fn parse_wikipedia_log_entries_get_distinct_ids() {
+    let v = json!({
+        "query": {
+            "recentchanges": [
+                { "type": "log", "title": "File:A.png", "rcid": 101, "revid": 0, "timestamp": "2026-12-21T00:00:00Z" },
+                { "type": "log", "title": "File:B.png", "rcid": 102, "revid": 0, "timestamp": "2026-12-21T00:00:01Z" }
+            ]
+        }
+    });
+    let it = parse_wikipedia(&v, 10);
+    assert_ne!(it[0].external_id, it[1].external_id);
+}
+
+#[test]
 fn parse_lobsters_text_post_falls_back_to_comments_url() {
     let v = json!([{
         "short_id": "x1",

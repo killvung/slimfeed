@@ -99,7 +99,26 @@ async fn user_with_custom_rss(c: &reqwest::Client, base: &str, name: &str, url: 
     session
 }
 
-/// Runs a fetch and returns (fetch summary redirect location, feed JSON).
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], s.get(i + 1..i + 3).map(|h| u8::from_str_radix(h, 16))) {
+            (b'%', Some(Ok(v))) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Runs a fetch and returns (decoded fetch summary redirect location, feed JSON).
 async fn fetch(c: &reqwest::Client, base: &str, session: &str) -> (String, serde_json::Value) {
     let r = c
         .post(format!("{base}/fetch"))
@@ -107,7 +126,7 @@ async fn fetch(c: &reqwest::Client, base: &str, session: &str) -> (String, serde
         .send()
         .await
         .unwrap();
-    let loc = r.headers()["location"].to_str().unwrap().to_string();
+    let loc = percent_decode(r.headers()["location"].to_str().unwrap());
     let feed = c
         .get(format!("{base}/api/feed"))
         .header("cookie", session)
