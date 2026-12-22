@@ -174,7 +174,9 @@ pub fn all() -> Vec<ConnectorDef> {
             engine: "rss",
             description: "Google News search RSS; query configurable",
             default_enabled: false,
-            default_config: json!({"url":"https://news.google.com/rss/search?q=technology&hl=en-US&gl=US&ceid=US:en"}),
+            default_config: json!({
+                "url": "https://news.google.com/rss/search?q=technology&hl=en-US&gl=US&ceid=US:en"
+            }),
         },
         ConnectorDef {
             id: "rss_youtube",
@@ -183,7 +185,9 @@ pub fn all() -> Vec<ConnectorDef> {
             engine: "rss",
             description: "YouTube channel RSS (Fireship default); url configurable",
             default_enabled: false,
-            default_config: json!({"url":"https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA"}),
+            default_config: json!({
+                "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCsBjURrPoezykLs9EqgamOA"
+            }),
         },
         ConnectorDef {
             id: "custom_rss",
@@ -239,20 +243,49 @@ pub async fn fetch_one(
     limit: usize,
 ) -> Result<Vec<ItemDraft>, String> {
     let url: String = match def.engine {
-        "lemmy" => format!("{}/api/v3/post/list?limit={limit}&type_=Local&sort=New", cfg_str(cfg,"instance","https://lemmy.world")),
-        "hn" => format!("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage={limit}"),
-        "mastodon" => format!("{}/api/v1/timelines/public?limit={limit}", cfg_str(cfg,"instance","https://fosstodon.org")),
-        "bluesky" => format!("https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={}&limit={limit}", urlenc(&cfg_str(cfg,"query","technology"))),
+        "lemmy" => format!(
+            "{}/api/v3/post/list?limit={limit}&type_=Local&sort=New",
+            cfg_str(cfg, "instance", "https://lemmy.world")
+        ),
+        "hn" => {
+            format!("https://hn.algolia.com/api/v1/search?tags=front_page&hitsPerPage={limit}")
+        }
+        "mastodon" => format!(
+            "{}/api/v1/timelines/public?limit={limit}",
+            cfg_str(cfg, "instance", "https://fosstodon.org")
+        ),
+        "bluesky" => format!(
+            "https://api.bsky.app/xrpc/app.bsky.feed.searchPosts?q={}&limit={limit}",
+            urlenc(&cfg_str(cfg, "query", "technology"))
+        ),
         "lobsters" => "https://lobste.rs/hottest.json".into(),
         "devto" => format!("https://dev.to/api/articles?per_page={limit}"),
-        "github" => format!("https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page={limit}", urlenc(&cfg_str(cfg,"query","language:rust"))),
-        "stackexchange" => format!("https://api.stackexchange.com/2.3/questions?order=desc&sort=activity&site=stackoverflow&pagesize={limit}"),
-        "wikipedia" => format!("https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges&rclimit={limit}&rcprop=user|timestamp|title"),
-        "arxiv" => format!("https://export.arxiv.org/api/query?search_query=all:{}&start=0&max_results={limit}", urlenc(&cfg_str(cfg,"query","rust"))),
-        "rss" => cfg_str(cfg,"url",""),
-        "discourse" => format!("{}/latest.json?no_definitions=true", cfg_str(cfg,"instance","https://meta.discourse.org")),
-        "openalex" => format!("https://api.openalex.org/works?sort=publication_date:desc&per-page={limit}"),
-        "reddit" => format!("https://www.reddit.com/r/{}/hot.json?limit={limit}&raw_json=1", cfg_str(cfg,"subreddit","rust")),
+        "github" => format!(
+            "https://api.github.com/search/repositories?q={}&sort=stars&order=desc&per_page={limit}",
+            urlenc(&cfg_str(cfg, "query", "language:rust"))
+        ),
+        "stackexchange" => format!(
+            "https://api.stackexchange.com/2.3/questions?order=desc&sort=activity&site=stackoverflow&pagesize={limit}"
+        ),
+        "wikipedia" => format!(
+            "https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges&rclimit={limit}&rcprop=user|timestamp|title"
+        ),
+        "arxiv" => format!(
+            "https://export.arxiv.org/api/query?search_query=all:{}&start=0&max_results={limit}",
+            urlenc(&cfg_str(cfg, "query", "rust"))
+        ),
+        "rss" => cfg_str(cfg, "url", ""),
+        "discourse" => format!(
+            "{}/latest.json?no_definitions=true",
+            cfg_str(cfg, "instance", "https://meta.discourse.org")
+        ),
+        "openalex" => format!(
+            "https://api.openalex.org/works?sort=publication_date:desc&per-page={limit}"
+        ),
+        "reddit" => format!(
+            "https://www.reddit.com/r/{}/hot.json?limit={limit}&raw_json=1",
+            cfg_str(cfg, "subreddit", "rust")
+        ),
         other => return Err(format!("unknown engine {other}")),
     };
     if url.is_empty() {

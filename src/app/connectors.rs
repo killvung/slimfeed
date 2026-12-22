@@ -68,10 +68,22 @@ async fn api_connectors(State(st): State<AppState>, ApiUser(uid): ApiUser) -> Re
     let defs = crate::connectors::all();
     let defmap: HashMap<&str, &crate::connectors::ConnectorDef> =
         defs.iter().map(|d| (d.id, d)).collect();
-    let out: Vec<_> = st.db.user_connectors(uid).iter().map(|u| {
-        let meta = defmap.get(u.connector_id.as_str());
-        json!({"connector_id": u.connector_id, "enabled": u.enabled, "config": u.config,
-            "name": meta.map(|m| m.name), "category": meta.map(|m| m.category), "engine": meta.map(|m| m.engine), "description": meta.map(|m| m.description)})
-    }).collect();
+    let out: Vec<_> = st
+        .db
+        .user_connectors(uid)
+        .iter()
+        .map(|u| {
+            let meta = defmap.get(u.connector_id.as_str());
+            json!({
+                "connector_id": u.connector_id,
+                "enabled": u.enabled,
+                "config": u.config,
+                "name": meta.map(|m| m.name),
+                "category": meta.map(|m| m.category),
+                "engine": meta.map(|m| m.engine),
+                "description": meta.map(|m| m.description)
+            })
+        })
+        .collect();
     Json(json!(out)).into_response()
 }

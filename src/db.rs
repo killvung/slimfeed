@@ -75,8 +75,11 @@ impl Db {
         })?;
         let id = conn.last_insert_rowid();
         for def in connectors::all() {
-            conn.execute("INSERT INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
-                params![id, def.id, def.default_enabled as i64, def.default_config.to_string()]).map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
+                params![id, def.id, def.default_enabled as i64, def.default_config.to_string()],
+            )
+            .map_err(|e| e.to_string())?;
         }
         Ok(id)
     }
@@ -153,10 +156,22 @@ impl Db {
     pub fn user_connectors(&self, user_id: i64) -> Vec<UserConnector> {
         let conn = self.conn.lock().unwrap();
         for def in connectors::all() {
-            conn.execute("INSERT OR IGNORE INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
-                params![user_id, def.id, def.default_enabled as i64, def.default_config.to_string()]).ok();
+            conn.execute(
+                "INSERT OR IGNORE INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
+                params![
+                    user_id,
+                    def.id,
+                    def.default_enabled as i64,
+                    def.default_config.to_string()
+                ],
+            )
+            .ok();
         }
-        let mut stmt = conn.prepare("SELECT connector_id, enabled, config_json FROM user_connectors WHERE user_id=?1 ORDER BY connector_id").unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT connector_id, enabled, config_json FROM user_connectors WHERE user_id=?1 ORDER BY connector_id",
+            )
+            .unwrap();
         let rows = stmt
             .query_map(params![user_id], |r| {
                 let cfg: String = r.get(2)?;
@@ -206,9 +221,19 @@ impl Db {
             };
             conn.execute("INSERT INTO items(source_id, external_id, title, url, author, body, published_at, score, fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
                 ON CONFLICT(source_id, external_id) DO UPDATE SET title=excluded.title, url=excluded.url, author=excluded.author, body=excluded.body, published_at=excluded.published_at, score=excluded.score, fetched_at=excluded.fetched_at",
-                params![source_id, ext, it.title.chars().take(500).collect::<String>(), it.url,
-                    it.author, it.body.as_ref().map(|b| b.chars().take(2000).collect::<String>()),
-                    it.published_at, it.score, now()]).ok();
+                params![
+                    source_id,
+                    ext,
+                    it.title.chars().take(500).collect::<String>(),
+                    it.url,
+                    it.author,
+                    it.body.as_ref().map(|b| b.chars().take(2000).collect::<String>()),
+                    it.published_at,
+                    it.score,
+                    now()
+                ],
+            )
+            .ok();
             n += 1;
         }
         n
@@ -216,10 +241,13 @@ impl Db {
 
     pub fn feed_for_user(&self, user_id: i64, limit: usize) -> Vec<ItemRow> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.published_at FROM items i
+        let mut stmt = conn
+            .prepare(
+                "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.published_at FROM items i
              JOIN user_connectors uc ON uc.connector_id = i.source_id AND uc.user_id=?1 AND uc.enabled=1
-             ORDER BY i.fetched_at DESC, i.id DESC LIMIT ?2").unwrap();
+             ORDER BY i.fetched_at DESC, i.id DESC LIMIT ?2",
+            )
+            .unwrap();
         let rows = stmt
             .query_map(params![user_id, limit as i64], |r| {
                 Ok(ItemRow {

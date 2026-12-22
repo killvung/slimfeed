@@ -52,11 +52,20 @@ fn render_connectors(defs: &[ConnectorDef], ucs: &[UserConnector]) -> String {
             .get(d.id)
             .map(|u| (u.enabled, u.config.clone()))
             .unwrap_or((false, d.default_config.clone()));
-        html.push_str(&format!(r#"<div class="card"><b>{}</b> <span class="meta">[{}] {}</span><br>
+        html.push_str(&format!(
+            r#"<div class="card"><b>{}</b> <span class="meta">[{}] {}</span><br>
 <form method="post" action="/connectors/{}/toggle"><label><input type="checkbox" name="enabled" {}> enabled</label> <button>Save toggle</button></form>
 <form method="post" action="/connectors/{}/config"><input name="config" value="{}"> <button>Save config (JSON)</button></form>
 <span class="meta">{}</span></div>"#,
-            esc(d.name), esc(d.category), esc(d.engine), d.id, if enabled { "checked" } else { "" }, d.id, esc(&cfg.to_string()), esc(d.description)));
+            esc(d.name),
+            esc(d.category),
+            esc(d.engine),
+            d.id,
+            if enabled { "checked" } else { "" },
+            d.id,
+            esc(&cfg.to_string()),
+            esc(d.description)
+        ));
     }
     html
 }
