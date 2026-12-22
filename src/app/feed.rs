@@ -1,17 +1,15 @@
 use std::collections::HashMap;
-use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use futures::future::join_all;
 use serde_json::json;
 
 use super::session::{ApiUser, CurrentUser};
 use super::AppState;
-use crate::connectors::{self, FetchError};
 use crate::error::{ApiError, AppError};
+use crate::fetcher;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -23,43 +21,7 @@ async fn fetch_all(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
 ) -> Result<Response, AppError> {
-    let defs = connectors::all();
-    let defmap: HashMap<&str, &connectors::ConnectorDef> = defs.iter().map(|d| (d.id, d)).collect();
-    let mut futs = vec![];
-    for uc in connectors::for_user(&st.db, uid)?
-        .into_iter()
-        .filter(|u| u.enabled)
-    {
-        if let Some(def) = defmap.get(uc.connector_id.as_str()) {
-            let client = st.client.clone();
-            let cfg = uc.config.clone();
-            let id = uc.connector_id.clone();
-            futs.push(async move {
-                let r = tokio::time::timeout(
-                    Duration::from_secs(20),
-                    connectors::fetch_one(&client, def, &cfg, 20),
-                )
-                .await;
-                (id, r)
-            });
-        }
-    }
-    let results = join_all(futs).await;
-    let mut parts = vec![];
-    for (id, r) in results {
-        let fetched = r.unwrap_or(Err(FetchError::Timeout));
-        match fetched.map(|items| st.db.upsert_items(uid, &id, &items)) {
-            Ok(Ok(n)) => parts.push(format!("{id}:{n}")),
-            Ok(Err(e)) => parts.push(format!("{id}:ERROR {e}")),
-            Err(e) => parts.push(format!("{id}:ERROR {e}")),
-        }
-    }
-    let summary = if parts.is_empty() {
-        "no connectors enabled".to_string()
-    } else {
-        parts.join(" ")
-    };
-    st.db.record_fetch(uid, &summary)?;
+    let summary = fetcher::fetch_all(&st.db, &st.client, uid).await?;
     Ok(Redirect::to(&format!("/dashboard?msg={}", percent_encode(&summary))).into_response())
 }
 

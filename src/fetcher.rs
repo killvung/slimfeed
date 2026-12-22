@@ -1,0 +1,49 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
+use futures::future::join_all;
+
+use crate::connectors::{self, ConnectorDef, FetchError};
+use crate::db::{Db, DbResult};
+
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+const ITEMS_PER_CONNECTOR: usize = 20;
+
+/// Fetches every enabled connector for the user concurrently, stores the items, and
+/// records the run. Returns a summary like `hackernews:20 reddit:ERROR HTTP 403`.
+pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbResult<String> {
+    let defs = connectors::all();
+    let defmap: HashMap<&str, &ConnectorDef> = defs.iter().map(|d| (d.id, d)).collect();
+    let futs = connectors::for_user(db, user_id)?
+        .into_iter()
+        .filter(|uc| uc.enabled)
+        .filter_map(|uc| {
+            let def = *defmap.get(uc.connector_id.as_str())?;
+            Some(async move {
+                let fetched = tokio::time::timeout(
+                    FETCH_TIMEOUT,
+                    connectors::fetch_one(client, def, &uc.config, ITEMS_PER_CONNECTOR),
+                )
+                .await
+                .unwrap_or(Err(FetchError::Timeout));
+                (uc.connector_id, fetched)
+            })
+        });
+    let results = join_all(futs).await;
+
+    let mut parts = vec![];
+    for (id, fetched) in results {
+        match fetched.map(|items| db.upsert_items(user_id, &id, &items)) {
+            Ok(Ok(n)) => parts.push(format!("{id}:{n}")),
+            Ok(Err(e)) => parts.push(format!("{id}:ERROR {e}")),
+            Err(e) => parts.push(format!("{id}:ERROR {e}")),
+        }
+    }
+    let summary = if parts.is_empty() {
+        "no connectors enabled".to_string()
+    } else {
+        parts.join(" ")
+    };
+    db.record_fetch(user_id, &summary)?;
+    Ok(summary)
+}
