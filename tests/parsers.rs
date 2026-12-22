@@ -136,8 +136,9 @@ fn parse_stackexchange_wikipedia_discourse_openalex() {
             }]
         }
     });
-    let it = parse_discourse(&v, 10);
+    let it = parse_discourse(&v, "https://meta.discourse.org/", 10);
     assert_eq!(it[0].title, "Meta topic");
+    assert_eq!(it[0].url, "https://meta.discourse.org/t/meta/2");
     let v = json!({
         "results": [{
             "id": "https://openalex.org/W1",
@@ -179,7 +180,6 @@ fn parse_respects_limit_and_skips_garbage() {
 }
 
 #[test]
-#[ignore = "known bug: wikipedia timestamp is an ISO string but is read as an integer"]
 fn parse_wikipedia_real_timestamp_and_encoded_title() {
     let v = json!({
         "query": {
@@ -202,7 +202,6 @@ fn parse_wikipedia_real_timestamp_and_encoded_title() {
 }
 
 #[test]
-#[ignore = "known bug: lobsters text posts have an empty url instead of comments_url"]
 fn parse_lobsters_text_post_falls_back_to_comments_url() {
     let v = json!([{
         "short_id": "x1",
@@ -217,7 +216,6 @@ fn parse_lobsters_text_post_falls_back_to_comments_url() {
 }
 
 #[test]
-#[ignore = "known bug: HTML entities are never decoded"]
 fn entities_are_decoded() {
     let v = json!({
         "items": [{
@@ -247,7 +245,6 @@ fn entities_are_decoded() {
 }
 
 #[test]
-#[ignore = "known bug: an unknown entity drops the item's title, so the item is skipped"]
 fn feed_xml_keeps_items_with_html_entities() {
     let rss = r#"<rss><channel><item><title>Caf&eacute;&nbsp;news</title><link>https://x/1</link></item><item><title>Plain</title><link>https://x/2</link></item></channel></rss>"#;
     let items = parse_feed_xml(rss, 10);
@@ -255,7 +252,6 @@ fn feed_xml_keeps_items_with_html_entities() {
 }
 
 #[test]
-#[ignore = "known bug: any XML error stops parsing, losing every later item"]
 fn feed_xml_recovers_after_malformed_item() {
     let rss = r#"<rss><channel><item><title>One</title><link>https://x/1</link></item><item><title>Two</title><description>a </b> b</description></item><item><title>Three</title><link>https://x/3</link></item></channel></rss>"#;
     let titles: Vec<_> = parse_feed_xml(rss, 10)
@@ -266,7 +262,6 @@ fn feed_xml_recovers_after_malformed_item() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: discourse links always point at meta.discourse.org"]
 async fn discourse_links_use_configured_instance() {
     let app = axum::Router::new().route(
         "/latest.json",
@@ -291,6 +286,95 @@ async fn discourse_links_use_configured_instance() {
     .await
     .unwrap();
     assert_eq!(items[0].url, format!("{instance}/t/hi/9"));
+}
+
+#[test]
+fn stackexchange_epoch_date_and_encoded_owner() {
+    let v = json!({
+        "items": [{
+            "question_id": 5,
+            "title": "Q",
+            "link": "https://so/q5",
+            "owner": { "display_name": "Ren&#233;e O&#39;Brien" },
+            "creation_date": 1366089591
+        }]
+    });
+    let it = parse_stackexchange(&v, 10);
+    assert_eq!(
+        it[0].published_at.as_deref(),
+        Some("2013-04-16T05:19:51+00:00")
+    );
+    assert_eq!(it[0].author.as_deref(), Some("Renée O'Brien"));
+}
+
+#[test]
+fn wikipedia_integer_timestamp_is_tolerated_and_title_encoded() {
+    let v = json!({
+        "query": {
+            "recentchanges": [{
+                "revid": 2,
+                "title": "AT&T #1 100%",
+                "timestamp": 0
+            }]
+        }
+    });
+    let it = parse_wikipedia(&v, 10);
+    assert_eq!(
+        it[0].url,
+        "https://en.wikipedia.org/wiki/AT%26T_%231_100%25"
+    );
+    assert_eq!(
+        it[0].published_at.as_deref(),
+        Some("1970-01-01T00:00:00+00:00")
+    );
+}
+
+#[test]
+fn decode_entities_numeric_named_and_unknown() {
+    assert_eq!(
+        decode_entities("&#x41;&#66;&hellip;&mdash;&copy; &bogus; AT&T & &#xZZ;"),
+        "AB…—© &bogus; AT&T & &#xZZ;"
+    );
+    assert_eq!(strip_html("<b>a &lt;i&gt; b</b>"), "a <i> b");
+    assert_eq!(strip_html("x&nbsp;&nbsp;y"), "x y");
+}
+
+#[test]
+fn feed_xml_escaped_html_description_and_bare_ampersand() {
+    let rss = r#"<rss><channel><item><title>AT&T &amp; co</title><link>https://x/1</link><description>&lt;p&gt;Tom &amp;amp; Jerry&lt;/p&gt;</description><creator>Ann</creator></item></channel></rss>"#;
+    let it = parse_feed_xml(rss, 10);
+    assert_eq!(it[0].title, "AT&T & co");
+    assert_eq!(it[0].body.as_deref(), Some("Tom & Jerry"));
+    assert_eq!(it[0].author.as_deref(), Some("Ann"));
+}
+
+#[test]
+fn feed_xml_continues_past_errors_and_terminates_on_truncation() {
+    let rss = r#"</junk><rss><channel><item><title>A</title><link>https://x/a</link></item><item><title>B</title><li"#;
+    let titles: Vec<_> = parse_feed_xml(rss, 10)
+        .into_iter()
+        .map(|i| i.title)
+        .collect();
+    assert_eq!(titles, ["A"]);
+}
+
+#[tokio::test]
+async fn reddit_subreddit_cannot_traverse_paths() {
+    let all = feed_aggregator::connectors::all();
+    let def = all.iter().find(|c| c.id == "reddit").unwrap();
+    for sub in ["../../x", "rust/../x", "a?b", "a b"] {
+        let res = feed_aggregator::connectors::fetch_one(
+            &reqwest::Client::new(),
+            def,
+            &json!({ "subreddit": sub }),
+            10,
+        )
+        .await;
+        assert!(
+            res.as_ref().is_err_and(|e| e.contains("invalid subreddit")),
+            "{sub}: {res:?}"
+        );
+    }
 }
 
 #[test]

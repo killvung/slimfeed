@@ -21,6 +21,91 @@ fn i(v: &Value, key: &str) -> Option<i64> {
 fn nonempty(x: Option<String>) -> Option<String> {
     x.filter(|t| !t.trim().is_empty())
 }
+fn epoch_to_rfc3339(ts: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(ts, 0).map(|d| d.to_rfc3339())
+}
+
+fn named_entity(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "amp" => "&",
+        "lt" => "<",
+        "gt" => ">",
+        "quot" => "\"",
+        "apos" => "'",
+        "nbsp" => " ",
+        "hellip" => "…",
+        "mdash" => "—",
+        "ndash" => "–",
+        "lsquo" => "‘",
+        "rsquo" => "’",
+        "ldquo" => "“",
+        "rdquo" => "”",
+        "laquo" => "«",
+        "raquo" => "»",
+        "bull" => "•",
+        "middot" => "·",
+        "eacute" => "é",
+        "egrave" => "è",
+        "aacute" => "á",
+        "agrave" => "à",
+        "iacute" => "í",
+        "oacute" => "ó",
+        "uacute" => "ú",
+        "ntilde" => "ñ",
+        "ccedil" => "ç",
+        "auml" => "ä",
+        "ouml" => "ö",
+        "uuml" => "ü",
+        "szlig" => "ß",
+        "copy" => "©",
+        "reg" => "®",
+        "trade" => "™",
+        "deg" => "°",
+        "euro" => "€",
+        "pound" => "£",
+        "times" => "×",
+        _ => return None,
+    })
+}
+
+/// Decodes HTML named and numeric character references; unknown ones are left as-is.
+pub fn decode_entities(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let decoded = rest[1..]
+            .find(';')
+            .filter(|&end| end <= 32)
+            .and_then(|end| {
+                let name = &rest[1..=end];
+                let ch = match name.strip_prefix('#') {
+                    Some(num) => {
+                        let n = match num.strip_prefix(['x', 'X']) {
+                            Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                            None => num.parse().ok(),
+                        };
+                        n.and_then(char::from_u32).map(String::from)
+                    }
+                    None => named_entity(name).map(String::from),
+                };
+                ch.map(|c| (c, end + 2))
+            });
+        match decoded {
+            Some((c, len)) => {
+                out.push_str(&c);
+                rest = &rest[len..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
 
 pub fn strip_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -33,7 +118,10 @@ pub fn strip_html(text: &str) -> String {
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    decode_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn draft(id: String, title: String, url: String) -> ItemDraft {
@@ -193,7 +281,10 @@ pub fn parse_lobsters(v: &Value, limit: usize) -> Vec<ItemDraft> {
             let mut d = draft(
                 s(p, "short_id").unwrap_or_default(),
                 title,
-                s(p, "url").unwrap_or_default(),
+                nonempty(s(p, "url"))
+                    .or_else(|| nonempty(s(p, "comments_url")))
+                    .or_else(|| s(p, "short_id_url"))
+                    .unwrap_or_default(),
             );
             d.author = nonempty(s(p, "submitter"));
             d.published_at = nonempty(s(p, "created_at"));
@@ -264,7 +355,7 @@ pub fn parse_stackexchange(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 break;
             }
             let title = match nonempty(s(p, "title")) {
-                Some(t) => t,
+                Some(t) => decode_entities(&t),
                 None => continue,
             };
             let mut d = draft(
@@ -274,11 +365,12 @@ pub fn parse_stackexchange(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 title,
                 s(p, "link").unwrap_or_default(),
             );
-            d.author = p.get("owner").and_then(|o| nonempty(s(o, "display_name")));
+            d.author = p
+                .get("owner")
+                .and_then(|o| nonempty(s(o, "display_name")))
+                .map(|a| decode_entities(&a));
             d.score = i(p, "score");
-            if let Some(ts) = i(p, "creation_date") {
-                d.published_at = Some(ts.to_string());
-            }
+            d.published_at = i(p, "creation_date").and_then(epoch_to_rfc3339);
             out.push(d);
         }
     }
@@ -297,22 +389,45 @@ pub fn parse_wikipedia(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 None => continue,
             };
             let revid = i(p, "revid").map(|n| n.to_string()).unwrap_or_default();
-            let mut d = draft(
-                revid.clone(),
-                title.clone(),
-                format!("https://en.wikipedia.org/wiki/{}", title.replace(' ', "_")),
-            );
+            let url = format!("https://en.wikipedia.org/wiki/{}", wiki_title_enc(&title));
+            let mut d = draft(revid, title, url);
             d.author = nonempty(s(p, "user"));
-            if let Some(ts) = i(p, "timestamp") {
-                d.published_at = Some(ts.to_string());
-            }
+            d.published_at = match p.get("timestamp") {
+                Some(Value::String(t)) => nonempty(Some(t.clone())),
+                Some(t) => t.as_i64().and_then(epoch_to_rfc3339),
+                None => None,
+            };
             out.push(d);
         }
     }
     out
 }
 
-pub fn parse_discourse(v: &Value, limit: usize) -> Vec<ItemDraft> {
+fn wiki_title_enc(title: &str) -> String {
+    let mut out = String::with_capacity(title.len());
+    for b in title.bytes() {
+        match b {
+            b' ' => out.push('_'),
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'~'
+            | b':'
+            | b'/'
+            | b'('
+            | b')'
+            | b',' => out.push(b as char),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub fn parse_discourse(v: &Value, base: &str, limit: usize) -> Vec<ItemDraft> {
+    let base = base.trim_end_matches('/');
     let mut out = vec![];
     if let Some(topics) = v.pointer("/topic_list/topics").and_then(|x| x.as_array()) {
         for p in topics {
@@ -327,10 +442,7 @@ pub fn parse_discourse(v: &Value, limit: usize) -> Vec<ItemDraft> {
             let mut d = draft(
                 i(p, "id").map(|n| n.to_string()).unwrap_or_default(),
                 title,
-                format!(
-                    "https://meta.discourse.org/t/{slug}/{}",
-                    i(p, "id").unwrap_or(0)
-                ),
+                format!("{base}/t/{slug}/{}", i(p, "id").unwrap_or(0)),
             );
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "posts_count");
@@ -417,10 +529,11 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
         date: String,
     }
     let mut reader = Reader::from_str(xml);
+    reader.config_mut().check_end_names = false;
     let mut out: Vec<ItemDraft> = vec![];
     let mut cur: Option<F> = None;
-    let mut tag = String::new();
     let mut buf = String::new();
+    let mut last_err_pos = None;
     let local = |t: &str| t.rsplit(':').next().unwrap_or(t).to_string();
     loop {
         match reader.read_event() {
@@ -441,7 +554,6 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                         }
                     }
                 }
-                tag = name;
                 buf.clear();
             }
             Ok(Event::Empty(e)) => {
@@ -460,8 +572,9 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                 }
                 buf.clear();
             }
+            // Raw text is decoded leniently: feeds often use HTML entities XML doesn't define.
             Ok(Event::Text(e)) => {
-                buf.push_str(&e.unescape().unwrap_or_default());
+                buf.push_str(&decode_entities(&String::from_utf8_lossy(&e)));
             }
             Ok(Event::CData(e)) => {
                 buf.push_str(&String::from_utf8_lossy(&e));
@@ -481,7 +594,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                         "description" | "summary" | "content" if f.body.is_empty() => {
                             f.body = strip_html(&txt)
                         }
-                        "author" | "name" | "dc:creator" | "creator" if f.author.is_empty() => {
+                        "author" | "name" | "creator" if f.author.is_empty() => {
                             f.author = strip_html(&txt)
                         }
                         "pubDate" | "published" | "updated" | "date" if f.date.is_empty() => {
@@ -512,10 +625,15 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                         }
                     }
                 }
-                let _ = &tag;
             }
             Ok(Event::Eof) => break,
-            Err(_) => break,
+            Err(_) => {
+                let pos = reader.buffer_position();
+                if last_err_pos == Some(pos) {
+                    break;
+                }
+                last_err_pos = Some(pos);
+            }
             _ => {}
         }
     }

@@ -268,7 +268,7 @@ pub async fn fetch_one(
             "https://api.stackexchange.com/2.3/questions?order=desc&sort=activity&site=stackoverflow&pagesize={limit}"
         ),
         "wikipedia" => format!(
-            "https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges&rclimit={limit}&rcprop=user|timestamp|title"
+            "https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges&rclimit={limit}&rcprop=user|timestamp|title|ids"
         ),
         "arxiv" => format!(
             "https://export.arxiv.org/api/query?search_query=all:{}&start=0&max_results={limit}",
@@ -282,10 +282,16 @@ pub async fn fetch_one(
         "openalex" => format!(
             "https://api.openalex.org/works?sort=publication_date:desc&per-page={limit}"
         ),
-        "reddit" => format!(
-            "https://www.reddit.com/r/{}/hot.json?limit={limit}&raw_json=1",
-            cfg_str(cfg, "subreddit", "rust")
-        ),
+        "reddit" => {
+            let sub = cfg_str(cfg, "subreddit", "rust");
+            if !sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+                return Err(format!("invalid subreddit {sub:?}"));
+            }
+            format!(
+                "https://www.reddit.com/r/{}/hot.json?limit={limit}&raw_json=1",
+                urlenc(&sub)
+            )
+        }
         other => return Err(format!("unknown engine {other}")),
     };
     if url.is_empty() {
@@ -302,7 +308,11 @@ pub async fn fetch_one(
         "stackexchange" => Ok(parse_stackexchange(&get_json(client, &url).await?, limit)),
         "wikipedia" => Ok(parse_wikipedia(&get_json(client, &url).await?, limit)),
         "arxiv" | "rss" => Ok(parse_feed_xml(&get_text(client, &url).await?, limit)),
-        "discourse" => Ok(parse_discourse(&get_json(client, &url).await?, limit)),
+        "discourse" => Ok(parse_discourse(
+            &get_json(client, &url).await?,
+            &cfg_str(cfg, "instance", "https://meta.discourse.org"),
+            limit,
+        )),
         "openalex" => Ok(parse_openalex(&get_json(client, &url).await?, limit)),
         "reddit" => Ok(parse_reddit(&get_json(client, &url).await?, limit)),
         _ => unreachable!(),
