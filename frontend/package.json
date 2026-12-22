@@ -17,6 +17,8 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"test:e2e": "playwright test",
+		"format": "prettier --write .",
+		"lint": "prettier --check .",
 		"gen:api": "cargo run -q --manifest-path ../Cargo.toml --bin gen_openapi > openapi.json && openapi-typescript openapi.json -o src/lib/api/schema.d.ts --empty-objects-unknown"
 	},
 	"devDependencies": {
@@ -29,6 +31,8 @@
 		"@types/node": "^26.6.12",
 		"jsdom": "^27",
 		"openapi-typescript": "^7.13.0",
+		"prettier": "^3.10.3",
+		"prettier-plugin-svelte": "^4.2.0",
 		"svelte": "^5.63.0",
 		"svelte-check": "^4.8.2",
 		"typescript": "^6.0.3",

@@ -1,0 +1,295 @@
+# feed-aggregator
+
+A small self-hosted feed reader. It pulls posts from Hacker News, Lemmy, RSS and other public sources into one page.
+
+## Why this exists
+
+I built this to learn low-level development. My machines do not have much RAM, and most JavaScript stacks I tried used a lot of it just to sit idle. So the server is written in Rust. It is a single binary, it uses SQLite in a file, and it does not need Node.js at runtime. The web UI is built ahead of time and stored inside the binary.
+
+## Features
+
+- User accounts with password login.
+- Each user picks their own sources (connectors) and settings.
+- Fetch on demand with one button. All enabled sources are fetched at the same time.
+- One binary. The web UI is built into it.
+- Data is stored in a single SQLite file.
+- No API keys needed for any source.
+
+## Requirements
+
+- [Rust](https://rustup.rs) (stable)
+- [bun](https://bun.sh)
+- Google Chrome, only for the end-to-end test
+
+SQLite is bundled, so you do not need to install it.
+
+## Quick start
+
+Build the frontend first, then the binary:
+
+```bash
+cd frontend
+bun install
+bun run build
+cd ..
+cargo build --release
+./target/release/feed-aggregator
+```
+
+Open http://127.0.0.1:3000, register an account, and click "Fetch now".
+
+Passwords must be at least 6 characters.
+
+Note: the web UI is copied into the binary at compile time. If you run `cargo build` before `bun run build`, the server will reply "frontend not built". Build the frontend again and rebuild the binary whenever you change the UI.
+
+## Development
+
+Run the backend and the frontend in two terminals.
+
+Terminal 1, the backend (port 3000):
+
+```bash
+cargo run
+```
+
+Terminal 2, the frontend dev server:
+
+```bash
+cd frontend
+bun install
+bun run dev
+```
+
+Open http://localhost:5173. The dev server forwards `/api` and `/healthz` to the backend, and the UI reloads when you edit it.
+
+To format the code, run `cargo fmt` for the backend and `bun run format` in `frontend/` for the frontend. `bun run lint` checks the frontend formatting without changing files.
+
+## Configuration
+
+Set these environment variables before starting the server.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DB_PATH` | `feeds.db` | Path to the SQLite file. It is created if missing. |
+| `HOST` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to allow other machines. |
+| `PORT` | `3000` | Port to listen on. |
+| `ALLOW_PRIVATE_FETCH` | off | Set to `1` to let sources fetch from localhost or private IPs. Only use this on a trusted setup. |
+| `COOKIE_SECURE` | off | Set to `1` when serving over HTTPS. Leave it off for plain http on localhost. |
+| `RUST_LOG` | `feed_aggregator=info,tower_http=debug` | Log level. |
+
+Example:
+
+```bash
+PORT=8080 DB_PATH=data.db ./target/release/feed-aggregator
+```
+
+## Running on small machines
+
+The server fits on machines with less than 750 MB of RAM, like a small VPS, a free-tier cloud VM, or a Raspberry Pi.
+
+These numbers come from one quick run of the release build on a Mac (Apple Silicon) with an in-memory database. They are not a formal benchmark.
+
+| What | Size |
+| --- | --- |
+| Binary, with the web UI inside | about 11 MB |
+| Built web UI | about 196 KB |
+| Memory when idle | about 10 MB |
+| Memory after 600 requests | about 11 MB |
+| Memory after one register or login | about 31 MB |
+| Memory after 8 logins at the same time | about 166 MB |
+
+Password hashing (argon2) uses about 19 MB per login while it runs. That is the main thing that makes memory grow. Normal use fits easily in 750 MB. The only real risk is many logins at the same moment.
+
+The frontend's `node_modules` folder is about 180 MB on disk, but it is only needed to build the UI. Nothing from it runs on the server.
+
+### Build somewhere else
+
+Compiling Rust and running `bun install` can use more than 750 MB. Build on a bigger machine or in CI with the same OS and CPU type, then copy the one file:
+
+```bash
+scp target/release/feed-aggregator server:
+```
+
+Then on the server:
+
+```bash
+HOST=0.0.0.0 DB_PATH=/var/lib/feed-aggregator/feeds.db ./feed-aggregator
+```
+
+### Run it with systemd
+
+Copy the binary to `/usr/local/bin/feed-aggregator` and save this as `/etc/systemd/system/feed-aggregator.service`:
+
+```ini
+[Unit]
+Description=feed-aggregator
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/feed-aggregator
+Environment=HOST=0.0.0.0
+Environment=DB_PATH=/var/lib/feed-aggregator/feeds.db
+Environment=RUST_LOG=warn
+DynamicUser=yes
+StateDirectory=feed-aggregator
+MemoryMax=256M
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Start it:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now feed-aggregator
+```
+
+`StateDirectory` creates `/var/lib/feed-aggregator` for the database. `MemoryMax=256M` is an example cap. Raise it if many people log in at once.
+
+Tips:
+
+- `RUST_LOG=warn` cuts log output.
+- Put HTTPS in front of it with a reverse proxy, such as Caddy, and set `COOKIE_SECURE=1` when you do.
+
+## Connectors
+
+Hacker News, Lemmy (lemmy.world) and BBC News are turned on for new users. Turn others on from the dashboard. Some connectors have a setting you can change.
+
+| Id | Source | Setting | On by default |
+| --- | --- | --- | --- |
+| `lemmy` | Lemmy (lemmy.world) | `instance` | yes |
+| `lemmy_shitjustworks` | Lemmy (sh.itjust.works) | `instance` | |
+| `hackernews` | Hacker News front page | | yes |
+| `mastodon` | Mastodon public timeline (Fosstodon) | `instance` | |
+| `bluesky` | Bluesky post search | `query` | |
+| `lobsters` | Lobsters hottest | | |
+| `devto` | Dev.to latest articles | | |
+| `github` | GitHub repository search | `query` | |
+| `stackexchange` | Stack Overflow newest activity | | |
+| `wikipedia` | Wikipedia recent changes | | |
+| `arxiv` | arXiv search | `query` | |
+| `openalex` | OpenAlex recent works | | |
+| `discourse` | Discourse forum (meta.discourse.org) | `instance` | |
+| `rss_bbc` | BBC News RSS | `url` | yes |
+| `rss_npr` | NPR RSS | `url` | |
+| `rss_aljazeera` | Al Jazeera RSS | `url` | |
+| `rss_guardian` | The Guardian RSS | `url` | |
+| `rss_googlenews` | Google News RSS | `url` | |
+| `rss_youtube` | YouTube channel RSS | `url` | |
+| `custom_rss` | Any RSS or Atom feed | `url` | |
+| `reddit` | Reddit subreddit (experimental) | `subreddit` | |
+
+Each fetch gets up to 20 items per connector. A connector that takes longer than 20 seconds is skipped for that run. Reddit often blocks requests without login and returns 403.
+
+To add a connector, add an entry in `src/connectors/registry.rs`. If it needs a new API format, add an `Engine` in `src/connectors/mod.rs` and a parser in `src/parsers.rs`.
+
+## API
+
+The web UI uses a JSON API. You can call it yourself. Login sets a `session` cookie that lasts 7 days.
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| POST | `/api/auth/register` | Body: `{"username", "password"}`. Logs you in. |
+| POST | `/api/auth/login` | Body: `{"username", "password"}` |
+| POST | `/api/auth/logout` | |
+| GET | `/api/me` | Current user |
+| GET | `/api/connectors` | Your connectors and settings |
+| PATCH | `/api/connectors/{id}` | Body: `{"enabled": true, "config": {...}}`. Both fields optional. |
+| GET | `/api/feed?limit=50` | Newest items first. Max limit is 500. |
+| POST | `/api/fetch` | Fetch all enabled connectors now |
+| GET | `/api/status` | Item, user and connector counts |
+| GET | `/healthz` | Returns `ok` |
+| GET | `/api/openapi.json` | Full OpenAPI spec |
+
+Example with curl:
+
+```bash
+curl -c jar.txt -H 'content-type: application/json' \
+  -d '{"username":"me","password":"secret123"}' \
+  http://127.0.0.1:3000/api/auth/register
+
+curl -b jar.txt -X POST http://127.0.0.1:3000/api/fetch
+curl -b jar.txt 'http://127.0.0.1:3000/api/feed?limit=10'
+```
+
+Use `/api/auth/login` instead of `register` if the account already exists.
+
+## Tests
+
+Backend:
+
+```bash
+cargo test
+```
+
+Frontend unit tests and type check:
+
+```bash
+cd frontend
+bun run test
+bun run check
+```
+
+End-to-end test. This needs Google Chrome. Start the backend with private fetch allowed, because the test serves its own RSS feed on localhost:
+
+```bash
+# terminal 1
+ALLOW_PRIVATE_FETCH=1 cargo run
+
+# terminal 2
+cd frontend
+bun run dev
+
+# terminal 3
+cd frontend
+bun run test:e2e
+```
+
+To test the release binary instead of the dev server, start it with `ALLOW_PRIVATE_FETCH=1` and run:
+
+```bash
+cd frontend
+BASE_URL=http://127.0.0.1:3000 bun run test:e2e
+```
+
+## Changing the API
+
+The frontend types are generated from the backend. After you change an API route or type, run:
+
+```bash
+cd frontend
+bun run gen:api
+```
+
+This updates `frontend/openapi.json` and `frontend/src/lib/api/schema.d.ts`. `cargo test` fails if `openapi.json` is out of date.
+
+## Next steps
+
+- [ ] **Connector catalog in the database.** Store connector definitions in a `connectors` table that is synced from `registry.rs` at startup. Each user's row only holds what they changed. New users and new connectors get defaults without copying rows for every user. Retired connectors disappear cleanly.
+- [ ] **Benchmark harness.** Add a cargo example that starts the release server, sends load against a local mock RSS feed, and records latency and memory over time. This turns the numbers above into repeatable results and shows how memory grows with parallel logins.
+- [ ] **Public front page.** Let logged-out visitors see a read-only feed from one account set by a `DEFAULT_USER` variable, instead of being sent to the login page. The plan was written for the old server-rendered pages, so it needs a small public API route and an SPA page now.
+- [x] **Finish rusqlite_migration.** Done. Migrations run on startup, and old databases are upgraded once. Possible follow-ups:
+  - Upgrade to newer `rusqlite` and `rusqlite_migration` versions.
+  - Turn on SQLite foreign keys. The connector catalog work does this.
+
+## Project layout
+
+```
+src/
+  main.rs          server entry point
+  config.rs        environment variables
+  app/             HTTP routes, sessions, serving the web UI
+  connectors/      list of sources and how to fetch each one
+  parsers.rs       turns each source's response into feed items
+  fetcher.rs       fetches all enabled connectors for a user
+  db.rs            SQLite access
+  auth.rs          passwords and sessions
+  net.rs           blocks fetches to private addresses
+  bin/gen_openapi.rs  prints the OpenAPI spec
+migrations/        database schema
+frontend/          SvelteKit web UI
+tests/             backend integration tests
+```
