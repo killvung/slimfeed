@@ -5,6 +5,10 @@ use super::dto::{ErrorBody, FeedItem, FeedQuery, FetchResult};
 use crate::app::session::ApiUser;
 use crate::app::AppState;
 use crate::error::ApiError;
+use crate::fetcher;
+
+const DEFAULT_LIMIT: usize = 50;
+const MAX_LIMIT: usize = 500;
 
 #[utoipa::path(
     get, path = "/api/feed", tag = "feed",
@@ -15,11 +19,13 @@ use crate::error::ApiError;
     )
 )]
 pub(super) async fn feed(
-    State(_st): State<AppState>,
-    ApiUser(_uid): ApiUser,
-    Query(_q): Query<FeedQuery>,
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    Query(q): Query<FeedQuery>,
 ) -> Result<Json<Vec<FeedItem>>, ApiError> {
-    todo!()
+    let limit = q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
+    let items = st.db.feed_for_user(uid, limit)?;
+    Ok(Json(items.into_iter().map(FeedItem::from).collect()))
 }
 
 #[utoipa::path(
@@ -30,8 +36,9 @@ pub(super) async fn feed(
     )
 )]
 pub(super) async fn fetch(
-    State(_st): State<AppState>,
-    ApiUser(_uid): ApiUser,
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
 ) -> Result<Json<FetchResult>, ApiError> {
-    todo!()
+    let report = fetcher::fetch_all(&st.db, &st.client, uid).await?;
+    Ok(Json(report.into()))
 }

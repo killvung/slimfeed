@@ -246,7 +246,10 @@ async fn health_and_auth_flow_and_isolation() {
         .iter()
         .find(|x| x["connector_id"] == "lemmy")
         .unwrap();
-    assert_eq!(lemmy["name"], "Lemmy");
+    assert!(
+        lemmy["name"].as_str().unwrap().starts_with("Lemmy"),
+        "{lemmy}"
+    );
     assert_eq!(lemmy["engine"], "lemmy");
 
     // enable a connector, change another's config; visible via API

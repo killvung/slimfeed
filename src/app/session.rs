@@ -1,13 +1,12 @@
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request};
 use axum::http::request::Parts;
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
-use axum::Json;
-use serde_json::json;
+use axum::http::{header, HeaderMap, Method};
+use axum::middleware::Next;
+use axum::response::Response;
 
 use super::AppState;
 use crate::db::DbResult;
-use crate::error::{ApiError, AppError};
+use crate::error::ApiError;
 
 pub(super) const CLEAR_COOKIE: &str = "session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
 
@@ -32,40 +31,54 @@ pub(super) fn cookie_header(token: &str, secure: bool) -> String {
     format!("session={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800{secure}")
 }
 
-pub(super) struct CurrentUser(pub i64);
-
-impl FromRequestParts<AppState> for CurrentUser {
-    type Rejection = Response;
-
-    async fn from_request_parts(
-        parts: &mut Parts,
-        state: &AppState,
-    ) -> Result<Self, Self::Rejection> {
-        match current_user(state, &parts.headers) {
-            Ok(Some(uid)) => Ok(CurrentUser(uid)),
-            Ok(None) => Err(Redirect::to("/login").into_response()),
-            Err(e) => Err(AppError::from(e).into_response()),
-        }
-    }
-}
-
 pub(super) struct ApiUser(pub i64);
 
 impl FromRequestParts<AppState> for ApiUser {
-    type Rejection = Response;
+    type Rejection = ApiError;
 
     async fn from_request_parts(
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        match current_user(state, &parts.headers) {
-            Ok(Some(uid)) => Ok(ApiUser(uid)),
-            Ok(None) => Err((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error":"login required"})),
-            )
-                .into_response()),
-            Err(e) => Err(ApiError::from(e).into_response()),
-        }
+        current_user(state, &parts.headers)?
+            .map(ApiUser)
+            .ok_or(ApiError::Unauthorized)
+    }
+}
+
+/// Rejects state-changing `/api` requests sent by other sites. `SameSite=Lax` already
+/// keeps the cookie off cross-site POSTs, but not off requests from sibling subdomains.
+pub(super) async fn csrf_guard(req: Request, next: Next) -> Result<Response, ApiError> {
+    let safe = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !safe && req.uri().path().starts_with("/api/") && is_cross_origin(&req) {
+        return Err(ApiError::Forbidden);
+    }
+    Ok(next.run(req).await)
+}
+
+/// Requests without `Origin` or `Sec-Fetch-Site` (non-browser clients) count as same-origin.
+fn is_cross_origin(req: &Request) -> bool {
+    let headers = req.headers();
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"cross-site"))
+    {
+        return true;
+    }
+    let Some(origin) = headers.get(header::ORIGIN) else {
+        return false;
+    };
+    let origin_host = origin
+        .to_str()
+        .ok()
+        .and_then(|o| o.split_once("://"))
+        .map(|(_, rest)| rest.split('/').next().unwrap_or(rest));
+    let host = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()));
+    match (origin_host, host) {
+        (Some(o), Some(h)) => !o.eq_ignore_ascii_case(h),
+        _ => true,
     }
 }

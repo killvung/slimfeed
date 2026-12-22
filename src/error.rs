@@ -1,9 +1,9 @@
+use axum::extract::rejection::JsonRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde_json::json;
 
-use crate::app::html::page;
+use crate::app::api::dto::ErrorBody;
 use crate::auth::AuthError;
 use crate::db::DbError;
 
@@ -17,40 +17,65 @@ pub enum AppError {
     Task(#[from] tokio::task::JoinError),
 }
 
-impl IntoResponse for AppError {
-    fn into_response(self) -> Response {
-        tracing::error!(error = %self, "request failed");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            page("Error", "<h1>Something went wrong</h1>".into()),
-        )
-            .into_response()
-    }
-}
-
-/// [`AppError`] rendered as JSON, for `/api/*` routes.
+/// Error response of the `/api` routes: an [`ErrorBody`] with the matching status.
 #[derive(Debug)]
-pub struct ApiError(pub AppError);
+pub enum ApiError {
+    BadRequest(String),
+    Unauthorized,
+    Forbidden,
+    NotFound,
+    Conflict(String),
+    /// Logged; the client only sees "internal error".
+    Internal(AppError),
+}
 
 impl From<AppError> for ApiError {
     fn from(e: AppError) -> Self {
-        Self(e)
+        Self::Internal(e)
     }
 }
 
 impl From<DbError> for ApiError {
     fn from(e: DbError) -> Self {
-        Self(e.into())
+        Self::Internal(e.into())
+    }
+}
+
+impl From<tokio::task::JoinError> for ApiError {
+    fn from(e: tokio::task::JoinError) -> Self {
+        Self::Internal(e.into())
+    }
+}
+
+impl From<AuthError> for ApiError {
+    fn from(e: AuthError) -> Self {
+        match e {
+            AuthError::InvalidInput => Self::BadRequest(e.to_string()),
+            AuthError::UsernameTaken => Self::Conflict(e.to_string()),
+            e => Self::Internal(e.into()),
+        }
+    }
+}
+
+impl From<JsonRejection> for ApiError {
+    fn from(e: JsonRejection) -> Self {
+        Self::BadRequest(e.body_text())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        tracing::error!(error = %self.0, "api request failed");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error": "internal error"})),
-        )
-            .into_response()
+        let (status, error) = match self {
+            Self::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "login required".into()),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
+            Self::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
+            Self::Conflict(msg) => (StatusCode::CONFLICT, msg),
+            Self::Internal(e) => {
+                tracing::error!(error = %e, "api request failed");
+                (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())
+            }
+        };
+        (status, Json(ErrorBody { error })).into_response()
     }
 }

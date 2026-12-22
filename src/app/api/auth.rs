@@ -1,12 +1,29 @@
+use axum::extract::rejection::JsonRejection;
 use axum::extract::State;
-use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use super::dto::{Credentials, ErrorBody, Me};
-use crate::app::session::ApiUser;
+use crate::app::session::{cookie_header, session_token, ApiUser, CLEAR_COOKIE};
 use crate::app::AppState;
+use crate::auth;
 use crate::error::ApiError;
+
+fn logged_in(
+    st: &AppState,
+    status: StatusCode,
+    uid: i64,
+    username: String,
+) -> Result<Response, ApiError> {
+    let token = auth::new_session(&st.db, uid)?;
+    Ok((
+        status,
+        [(header::SET_COOKIE, cookie_header(&token, st.cookie_secure))],
+        Json(Me { username }),
+    )
+        .into_response())
+}
 
 #[utoipa::path(
     post, path = "/api/auth/register", tag = "auth",
@@ -18,10 +35,14 @@ use crate::error::ApiError;
     )
 )]
 pub(super) async fn register(
-    State(_st): State<AppState>,
-    Json(_creds): Json<Credentials>,
+    State(st): State<AppState>,
+    creds: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    todo!()
+    let Json(Credentials { username, password }) = creds?;
+    let db = st.db.clone();
+    let name = username.clone();
+    let uid = tokio::task::spawn_blocking(move || auth::register(&db, &name, &password)).await??;
+    logged_in(&st, StatusCode::CREATED, uid, username)
 }
 
 #[utoipa::path(
@@ -33,10 +54,23 @@ pub(super) async fn register(
     )
 )]
 pub(super) async fn login(
-    State(_st): State<AppState>,
-    Json(_creds): Json<Credentials>,
+    State(st): State<AppState>,
+    creds: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
-    todo!()
+    let Json(Credentials { username, password }) = creds?;
+    let db = st.db.clone();
+    let name = username.clone();
+    let uid = tokio::task::spawn_blocking(move || auth::login(&db, &name, &password)).await??;
+    match uid {
+        Some(uid) => logged_in(&st, StatusCode::OK, uid, username),
+        None => Ok((
+            StatusCode::UNAUTHORIZED,
+            Json(ErrorBody {
+                error: "invalid credentials".into(),
+            }),
+        )
+            .into_response()),
+    }
 }
 
 #[utoipa::path(
@@ -44,10 +78,13 @@ pub(super) async fn login(
     responses((status = 204, description = "Session ended; clears the session cookie"))
 )]
 pub(super) async fn logout(
-    State(_st): State<AppState>,
-    _headers: HeaderMap,
+    State(st): State<AppState>,
+    headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    todo!()
+    if let Some(t) = session_token(&headers) {
+        auth::end_session(&st.db, &t)?;
+    }
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, CLEAR_COOKIE)]).into_response())
 }
 
 #[utoipa::path(
@@ -58,8 +95,9 @@ pub(super) async fn logout(
     )
 )]
 pub(super) async fn me(
-    State(_st): State<AppState>,
-    ApiUser(_uid): ApiUser,
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
 ) -> Result<Json<Me>, ApiError> {
-    todo!()
+    let username = st.db.username(uid)?.ok_or(ApiError::Unauthorized)?;
+    Ok(Json(Me { username }))
 }

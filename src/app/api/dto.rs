@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::{IntoParams, ToSchema};
 
+use crate::db::ItemRow;
+use crate::fetcher::FetchReport;
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct ErrorBody {
     pub error: String,
@@ -79,4 +82,68 @@ pub struct FetchResult {
     pub results: Vec<ConnectorFetch>,
     /// The same text stored in the fetch history, e.g. `hackernews:20 reddit:ERROR HTTP 403`.
     pub summary: String,
+}
+
+/// Keeps `javascript:` and other non-web URLs from feeds out of clients' links.
+fn is_web_url(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    u.starts_with("http://") || u.starts_with("https://")
+}
+
+impl From<ItemRow> for FeedItem {
+    fn from(i: ItemRow) -> Self {
+        let url = i.url.trim();
+        Self {
+            url: is_web_url(url).then(|| url.to_string()),
+            source_id: i.source_id,
+            external_id: i.external_id,
+            title: i.title,
+            author: i.author,
+            body: i.body,
+            published_at: i.published_at,
+        }
+    }
+}
+
+impl From<FetchReport> for FetchResult {
+    fn from(report: FetchReport) -> Self {
+        let summary = report.summary();
+        let results = report
+            .outcomes
+            .into_iter()
+            .map(|o| {
+                let (inserted, error) = match o.result {
+                    Ok(n) => (Some(n), None),
+                    Err(e) => (None, Some(e)),
+                };
+                ConnectorFetch {
+                    connector_id: o.connector_id,
+                    inserted,
+                    error,
+                }
+            })
+            .collect();
+        Self { results, summary }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_web_urls_are_links() {
+        for url in ["http://a.example/", "HTTPS://a.example/x"] {
+            assert!(is_web_url(url), "{url}");
+        }
+        for url in [
+            "javascript:alert(1)",
+            "data:text/html,x",
+            "//a.example",
+            "",
+            "ftp://x",
+        ] {
+            assert!(!is_web_url(url), "{url}");
+        }
+    }
 }
