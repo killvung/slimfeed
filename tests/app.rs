@@ -16,6 +16,181 @@ async fn spawn() -> String {
     format!("http://{addr}")
 }
 
+async fn serve_feed(xml: &'static str) -> String {
+    let app =
+        axum::Router::new().route("/feed.xml", axum::routing::get(move || async move { xml }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}/feed.xml")
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+}
+
+/// Registers `name`, disables every connector, then enables only `connector`
+/// pointed at `url`. Returns the session cookie.
+async fn user_with_only(
+    c: &reqwest::Client,
+    base: &str,
+    name: &str,
+    connector: &str,
+    url: &str,
+) -> String {
+    let r = c
+        .post(format!("{base}/register"))
+        .form(&[("username", name), ("password", "secret123")])
+        .send()
+        .await
+        .unwrap();
+    let session = r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let v: serde_json::Value = c
+        .get(format!("{base}/api/connectors"))
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for conn in v.as_array().unwrap() {
+        let id = conn["connector_id"].as_str().unwrap();
+        c.post(format!("{base}/connectors/{id}/toggle"))
+            .header("cookie", &session)
+            .form(&[("x", "")])
+            .send()
+            .await
+            .unwrap();
+    }
+    let cfg = serde_json::json!({ "url": url }).to_string();
+    c.post(format!("{base}/connectors/{connector}/config"))
+        .header("cookie", &session)
+        .form(&[("config", cfg.as_str())])
+        .send()
+        .await
+        .unwrap();
+    c.post(format!("{base}/connectors/{connector}/toggle"))
+        .header("cookie", &session)
+        .form(&[("enabled", "on")])
+        .send()
+        .await
+        .unwrap();
+    session
+}
+
+#[tokio::test]
+#[ignore = "known bug: items are shared per source_id, so per-user feeds leak across users"]
+async fn custom_feed_items_are_not_visible_to_other_users() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Alice private</title><link>https://alice.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let alice = user_with_only(&c, &base, "alice", "custom_rss", &feed).await;
+    c.post(format!("{base}/fetch"))
+        .header("cookie", &alice)
+        .send()
+        .await
+        .unwrap();
+
+    let bob = user_with_only(&c, &base, "bob", "custom_rss", "http://127.0.0.1:1/bob.xml").await;
+    let feed: serde_json::Value = c
+        .get(format!("{base}/api/feed"))
+        .header("cookie", &bob)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(
+        !feed.to_string().contains("alice.example"),
+        "bob sees alice's items: {feed}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "known bug: feed item URLs are rendered as links without a scheme check"]
+async fn dashboard_does_not_render_javascript_links() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Click me</title><link>javascript:alert(document.cookie)</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "eve", "custom_rss", &feed).await;
+    c.post(format!("{base}/fetch"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    let body = c
+        .get(format!("{base}/dashboard"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(body.contains("Click me"), "item not rendered");
+    assert!(
+        !body.contains(r#"href="javascript:"#),
+        "javascript: link rendered"
+    );
+}
+
+#[tokio::test]
+#[ignore = "known bug: fetch summary is not URL-encoded, so '&' truncates the message"]
+async fn fetch_summary_survives_redirect() {
+    let base = spawn().await;
+    let c = client();
+    let s = user_with_only(
+        &c,
+        &base,
+        "carol",
+        "custom_rss",
+        "http://127.0.0.1:1/x?a=1&b=2",
+    )
+    .await;
+    let r = c
+        .post(format!("{base}/fetch"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    let loc = r.headers()["location"].to_str().unwrap().to_string();
+    let body = c
+        .get(format!("{base}{loc}"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let msg = body
+        .split("<p><b>")
+        .nth(1)
+        .and_then(|m| m.split("</b></p>").next())
+        .unwrap_or_default();
+    assert!(
+        msg.contains("b=2"),
+        "message truncated to {msg:?}; location was {loc}"
+    );
+}
+
 #[tokio::test]
 async fn health_and_auth_flow_and_isolation() {
     let base = spawn().await;

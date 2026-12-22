@@ -179,6 +179,121 @@ fn parse_respects_limit_and_skips_garbage() {
 }
 
 #[test]
+#[ignore = "known bug: wikipedia timestamp is an ISO string but is read as an integer"]
+fn parse_wikipedia_real_timestamp_and_encoded_title() {
+    let v = json!({
+        "query": {
+            "recentchanges": [{
+                "type": "edit",
+                "title": "C++ / What?",
+                "revid": 1,
+                "user": "ed",
+                "timestamp": "2026-12-21T00:00:00Z"
+            }]
+        }
+    });
+    let it = parse_wikipedia(&v, 10);
+    assert_eq!(it[0].published_at.as_deref(), Some("2026-12-21T00:00:00Z"));
+    assert!(
+        !it[0].url.contains('?'),
+        "title not URL-encoded: {}",
+        it[0].url
+    );
+}
+
+#[test]
+#[ignore = "known bug: lobsters text posts have an empty url instead of comments_url"]
+fn parse_lobsters_text_post_falls_back_to_comments_url() {
+    let v = json!([{
+        "short_id": "x1",
+        "title": "What are you doing this week?",
+        "url": "",
+        "comments_url": "https://lobste.rs/s/x1/what_are_you_doing_this_week"
+    }]);
+    assert_eq!(
+        parse_lobsters(&v, 10)[0].url,
+        "https://lobste.rs/s/x1/what_are_you_doing_this_week"
+    );
+}
+
+#[test]
+#[ignore = "known bug: HTML entities are never decoded"]
+fn entities_are_decoded() {
+    let v = json!({
+        "items": [{
+            "question_id": 5,
+            "title": "Why does &quot;x&quot; =&gt; y &amp; z?",
+            "link": "https://so/q5"
+        }]
+    });
+    assert_eq!(
+        parse_stackexchange(&v, 10)[0].title,
+        r#"Why does "x" => y & z?"#
+    );
+
+    let rss = r#"<rss><channel><item><title>Libya</title><link>https://aj/1</link><description><![CDATA[Libya&#039;s commander]]></description></item></channel></rss>"#;
+    assert_eq!(
+        parse_feed_xml(rss, 10)[0].body.as_deref(),
+        Some("Libya's commander")
+    );
+
+    let v = json!([{
+        "id": "1",
+        "uri": "https://m/1",
+        "content": "<p>it&#39;s here</p>",
+        "account": { "username": "a" }
+    }]);
+    assert_eq!(parse_mastodon(&v, 10)[0].body.as_deref(), Some("it's here"));
+}
+
+#[test]
+#[ignore = "known bug: an unknown entity drops the item's title, so the item is skipped"]
+fn feed_xml_keeps_items_with_html_entities() {
+    let rss = r#"<rss><channel><item><title>Caf&eacute;&nbsp;news</title><link>https://x/1</link></item><item><title>Plain</title><link>https://x/2</link></item></channel></rss>"#;
+    let items = parse_feed_xml(rss, 10);
+    assert_eq!(items.len(), 2, "got {items:?}");
+}
+
+#[test]
+#[ignore = "known bug: any XML error stops parsing, losing every later item"]
+fn feed_xml_recovers_after_malformed_item() {
+    let rss = r#"<rss><channel><item><title>One</title><link>https://x/1</link></item><item><title>Two</title><description>a </b> b</description></item><item><title>Three</title><link>https://x/3</link></item></channel></rss>"#;
+    let titles: Vec<_> = parse_feed_xml(rss, 10)
+        .into_iter()
+        .map(|i| i.title)
+        .collect();
+    assert!(titles.contains(&"Three".to_string()), "got {titles:?}");
+}
+
+#[tokio::test]
+#[ignore = "known bug: discourse links always point at meta.discourse.org"]
+async fn discourse_links_use_configured_instance() {
+    let app = axum::Router::new().route(
+        "/latest.json",
+        axum::routing::get(|| async {
+            axum::Json(json!({
+                "topic_list": { "topics": [{ "id": 9, "title": "Hi", "slug": "hi" }] }
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let instance = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let all = feed_aggregator::connectors::all();
+    let def = all.iter().find(|c| c.id == "discourse").unwrap();
+    let items = feed_aggregator::connectors::fetch_one(
+        &reqwest::Client::new(),
+        def,
+        &json!({ "instance": instance }),
+        10,
+    )
+    .await
+    .unwrap();
+    assert_eq!(items[0].url, format!("{instance}/t/hi/9"));
+}
+
+#[test]
 fn registry_has_18_plus_connectors_and_unique_ids() {
     let all = feed_aggregator::connectors::all();
     assert!(all.len() >= 18, "got {}", all.len());
