@@ -3,10 +3,9 @@ use std::borrow::Cow;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::{StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use rust_embed::RustEmbed;
 
-use super::api::dto::ErrorBody;
+use crate::error::ApiError;
 
 /// `allow_missing` keeps the crate building before `frontend/build` exists; [`spa`] then 404s.
 #[derive(RustEmbed)]
@@ -35,10 +34,7 @@ const INDEX: &str = "index.html";
 /// `path` is relative to the build root, without a leading `/`.
 fn serve(path: &str, lookup: impl Fn(&str) -> Option<Asset>) -> Response {
     if path == "api" || path.starts_with("api/") {
-        let body = ErrorBody {
-            error: "not found".into(),
-        };
-        return (StatusCode::NOT_FOUND, Json(body)).into_response();
+        return ApiError::NotFound.into_response();
     }
     let path = if path.is_empty() { INDEX } else { path };
     if let Some(asset) = lookup(path) {
