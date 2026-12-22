@@ -22,7 +22,7 @@ pub(super) fn session_token(headers: &HeaderMap) -> Option<String> {
 
 pub(super) fn current_user(state: &AppState, headers: &HeaderMap) -> DbResult<Option<i64>> {
     match session_token(headers) {
-        Some(t) => state.db.user_from_token(&t),
+        Some(t) => crate::auth::user_from_token(&state.db, &t),
         None => Ok(None),
     }
 }

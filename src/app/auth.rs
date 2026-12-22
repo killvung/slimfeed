@@ -8,7 +8,7 @@ use serde::Deserialize;
 use super::html::{esc, page};
 use super::session::{cookie_header, current_user, session_token, CLEAR_COOKIE};
 use super::AppState;
-use crate::db::DbError;
+use crate::auth::{self, AuthError};
 use crate::error::AppError;
 
 pub(super) fn routes() -> Router<AppState> {
@@ -69,9 +69,9 @@ async fn login_submit(
 ) -> Result<Response, AppError> {
     let db = st.db.clone();
     let uid =
-        tokio::task::spawn_blocking(move || db.verify_user(&f.username, &f.password)).await??;
+        tokio::task::spawn_blocking(move || auth::login(&db, &f.username, &f.password)).await??;
     Ok(match uid {
-        Some(uid) => logged_in(&st.db.create_session(uid)?),
+        Some(uid) => logged_in(&auth::new_session(&st.db, uid)?),
         None => (
             StatusCode::UNAUTHORIZED,
             Html(page(
@@ -88,10 +88,11 @@ async fn register_submit(
     Form(f): Form<AuthForm>,
 ) -> Result<Response, AppError> {
     let db = st.db.clone();
-    let res = tokio::task::spawn_blocking(move || db.create_user(&f.username, &f.password)).await?;
+    let res =
+        tokio::task::spawn_blocking(move || auth::register(&db, &f.username, &f.password)).await?;
     Ok(match res {
-        Ok(uid) => logged_in(&st.db.create_session(uid)?),
-        Err(DbError::UsernameTaken) => (
+        Ok(uid) => logged_in(&auth::new_session(&st.db, uid)?),
+        Err(AuthError::UsernameTaken) => (
             StatusCode::CONFLICT,
             Html(page(
                 "Register",
@@ -99,9 +100,12 @@ async fn register_submit(
             )),
         )
             .into_response(),
-        Err(DbError::Invalid(msg)) => (
+        Err(e @ AuthError::InvalidInput) => (
             StatusCode::BAD_REQUEST,
-            Html(page("Register", format!("<h1>{}</h1>", esc(&msg)))),
+            Html(page(
+                "Register",
+                format!("<h1>{}</h1>", esc(&e.to_string())),
+            )),
         )
             .into_response(),
         Err(e) => return Err(e.into()),
@@ -110,7 +114,7 @@ async fn register_submit(
 
 async fn logout(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
     if let Some(t) = session_token(&headers) {
-        st.db.delete_session(&t)?;
+        auth::end_session(&st.db, &t)?;
     }
     Ok((
         [(header::SET_COOKIE, CLEAR_COOKIE.to_string())],

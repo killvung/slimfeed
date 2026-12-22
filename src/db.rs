@@ -1,12 +1,7 @@
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Mutex, MutexGuard};
 
-use argon2::password_hash::{
-    rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
-};
-use argon2::Argon2;
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use crate::connectors;
 use crate::parsers::ItemDraft;
@@ -15,8 +10,6 @@ use crate::parsers::ItemDraft;
 pub enum DbError {
     #[error("username taken")]
     UsernameTaken,
-    #[error("{0}")]
-    Invalid(String),
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
 }
@@ -44,31 +37,6 @@ pub struct ItemRow {
 
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
-}
-pub fn hash_token(token: &str) -> String {
-    hex::encode(Sha256::digest(token.as_bytes()))
-}
-
-fn hash_password(password: &str) -> Result<String, String> {
-    let salt = SaltString::generate(&mut OsRng);
-    Ok(Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|e| e.to_string())?
-        .to_string())
-}
-
-fn verify_password(hash: &str, password: &str) -> bool {
-    PasswordHash::new(hash).is_ok_and(|parsed| {
-        Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .is_ok()
-    })
-}
-
-/// Verified against for unknown usernames so they take as long as a wrong password.
-fn dummy_hash() -> &'static str {
-    static HASH: OnceLock<String> = OnceLock::new();
-    HASH.get_or_init(|| hash_password("dummy-password").unwrap_or_default())
 }
 
 fn is_unique_violation(e: &rusqlite::Error) -> bool {
@@ -102,18 +70,11 @@ impl Db {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Blocking (Argon2): call from `spawn_blocking`.
-    pub fn create_user(&self, username: &str, password: &str) -> DbResult<i64> {
-        if username.trim().is_empty() || password.len() < 6 {
-            return Err(DbError::Invalid(
-                "username required, password >= 6 chars".into(),
-            ));
-        }
-        let hash = hash_password(password).map_err(DbError::Invalid)?;
+    pub fn insert_user(&self, username: &str, pass_hash: &str) -> DbResult<i64> {
         let conn = self.conn();
         conn.execute(
             "INSERT INTO users(username, pass_hash, created_at) VALUES(?1,?2,?3)",
-            params![username, hash, now()],
+            params![username, pass_hash, now()],
         )
         .map_err(|e| {
             if is_unique_violation(&e) {
@@ -132,23 +93,16 @@ impl Db {
         Ok(id)
     }
 
-    /// Blocking (Argon2): call from `spawn_blocking`.
-    pub fn verify_user(&self, username: &str, password: &str) -> DbResult<Option<i64>> {
-        let row: Option<(i64, String)> = self
+    /// Returns `(user_id, pass_hash)`.
+    pub fn user_credentials(&self, username: &str) -> DbResult<Option<(i64, String)>> {
+        Ok(self
             .conn()
             .query_row(
                 "SELECT id, pass_hash FROM users WHERE username=?1",
                 params![username],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .optional()?;
-        Ok(match row {
-            Some((id, hash)) => verify_password(&hash, password).then_some(id),
-            None => {
-                verify_password(dummy_hash(), password);
-                None
-            }
-        })
+            .optional()?)
     }
 
     pub fn username(&self, user_id: i64) -> DbResult<Option<String>> {
@@ -162,35 +116,32 @@ impl Db {
             .optional()?)
     }
 
-    pub fn create_session(&self, user_id: i64) -> DbResult<String> {
-        use rand::RngCore;
-        let mut buf = [0u8; 32];
-        rand::rngs::OsRng.fill_bytes(&mut buf);
-        let token = hex::encode(buf);
+    /// Also purges expired sessions.
+    pub fn insert_session(&self, token_hash: &str, user_id: i64, expires_at: i64) -> DbResult<()> {
         let conn = self.conn();
         conn.execute("DELETE FROM sessions WHERE expires_at<?1", params![now()])?;
         conn.execute(
             "INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?1,?2,?3)",
-            params![hash_token(&token), user_id, now() + 7 * 86400],
+            params![token_hash, user_id, expires_at],
         )?;
-        Ok(token)
+        Ok(())
     }
 
-    pub fn user_from_token(&self, token: &str) -> DbResult<Option<i64>> {
+    pub fn user_from_token_hash(&self, token_hash: &str) -> DbResult<Option<i64>> {
         Ok(self
             .conn()
             .query_row(
                 "SELECT user_id FROM sessions WHERE token_hash=?1 AND expires_at>=?2",
-                params![hash_token(token), now()],
+                params![token_hash, now()],
                 |r| r.get(0),
             )
             .optional()?)
     }
 
-    pub fn delete_session(&self, token: &str) -> DbResult<()> {
+    pub fn delete_session_hash(&self, token_hash: &str) -> DbResult<()> {
         self.conn().execute(
             "DELETE FROM sessions WHERE token_hash=?1",
-            params![hash_token(token)],
+            params![token_hash],
         )?;
         Ok(())
     }

@@ -4,12 +4,15 @@ use axum::Json;
 use serde_json::json;
 
 use crate::app::html::page;
+use crate::auth::AuthError;
 use crate::db::DbError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
     #[error(transparent)]
     Db(#[from] DbError),
+    #[error(transparent)]
+    Auth(#[from] AuthError),
     #[error("background task failed: {0}")]
     Task(#[from] tokio::task::JoinError),
 }
