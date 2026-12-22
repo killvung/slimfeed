@@ -166,6 +166,8 @@ export interface components {
         FeedItem: {
             author: string | null;
             body: string | null;
+            /** @description Short summary from the source; `null` when it provides none. */
+            description: string | null;
             external_id: string;
             published_at: string | null;
             source_id: string;

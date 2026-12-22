@@ -56,6 +56,9 @@ pub struct FeedItem {
     pub author: Option<String>,
     #[schema(required = true)]
     pub body: Option<String>,
+    /// Short summary from the source; `null` when it provides none.
+    #[schema(required = true)]
+    pub description: Option<String>,
     #[schema(required = true)]
     pub published_at: Option<String>,
 }
@@ -100,6 +103,7 @@ impl From<ItemRow> for FeedItem {
             title: i.title,
             author: i.author,
             body: i.body,
+            description: i.description,
             published_at: i.published_at,
         }
     }

@@ -434,6 +434,7 @@
           "url",
           "author",
           "body",
+          "description",
           "published_at"
         ],
         "properties": {
@@ -448,6 +449,13 @@
               "string",
               "null"
             ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Short summary from the source; `null` when it provides none."
           },
           "external_id": {
             "type": "string"
