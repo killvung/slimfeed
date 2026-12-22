@@ -1,3 +1,4 @@
+mod api;
 mod auth;
 mod connectors;
 mod dashboard;
@@ -5,6 +6,7 @@ mod feed;
 pub(crate) mod html;
 mod session;
 mod status;
+mod web;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -66,6 +68,12 @@ pub fn router(state: AppState) -> Router {
         .merge(connectors::routes())
         .merge(feed::routes())
         .merge(status::routes())
+        .fallback(web::spa)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// The OpenAPI document for the `/api` routes.
+pub fn openapi() -> utoipa::openapi::OpenApi {
+    api::router().into_openapi()
 }
