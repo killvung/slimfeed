@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
-import type { FeedItem } from '#lib/api/types';
+import type { FeedItem } from '#lib/api/types.ts';
 import FeedList from './FeedList.svelte';
 
 function item(overrides: Partial<FeedItem>): FeedItem {

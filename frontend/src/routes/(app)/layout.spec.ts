@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { isRedirect } from '@sveltejs/kit';
 import { goto } from '$app/navigation';
-import { session } from '#lib/session.svelte';
-import { fakeFetch, json } from '#lib/testing/fake-fetch';
+import { session } from '#lib/session.svelte.ts';
+import { fakeFetch, json } from '#lib/testing/fake-fetch.ts';
 import { load } from './+layout';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));

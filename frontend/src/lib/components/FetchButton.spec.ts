@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { createApi } from '#lib/api/client';
-import { fakeFetch, json } from '#lib/testing/fake-fetch';
+import { createApi } from '#lib/api/client.ts';
+import { fakeFetch, json } from '#lib/testing/fake-fetch.ts';
 import FetchButton from './FetchButton.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));

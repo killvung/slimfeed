@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
-import { createApi } from '#lib/api/client';
-import type { Connector } from '#lib/api/types';
-import { fakeFetch, json } from '#lib/testing/fake-fetch';
+import { createApi } from '#lib/api/client.ts';
+import type { Connector } from '#lib/api/types.ts';
+import { fakeFetch, json } from '#lib/testing/fake-fetch.ts';
 import ConnectorCard from './ConnectorCard.svelte';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));

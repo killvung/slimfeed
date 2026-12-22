@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
-import { fakeFetch, json } from '#lib/testing/fake-fetch';
+import { fakeFetch, json } from '#lib/testing/fake-fetch.ts';
 import { api, createApi } from './client';
 
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
