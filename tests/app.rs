@@ -184,6 +184,35 @@ async fn feed_does_not_expose_javascript_urls() {
 }
 
 #[tokio::test]
+async fn feed_exposes_item_description() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Teased</title><link>https://x.example/1</link><description>A short teaser</description></item><item><title>Bare</title><link>https://x.example/2</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "dora", "custom_rss", &feed).await;
+    fetch(&c, &base, &s).await;
+    let feed = get_json(&c, &base, &s, "/api/feed").await;
+    let by_title = |t: &str| {
+        feed.as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["title"] == t)
+            .unwrap_or_else(|| panic!("{t} not in feed: {feed}"))
+            .clone()
+    };
+    assert_eq!(by_title("Teased")["description"], "A short teaser");
+    assert_eq!(by_title("Teased")["body"], Value::Null);
+    let bare = by_title("Bare");
+    assert!(
+        bare.as_object().unwrap().contains_key("description"),
+        "description key missing: {bare}"
+    );
+    assert_eq!(bare["description"], Value::Null);
+}
+
+#[tokio::test]
 async fn fetch_summary_keeps_query_string() {
     let base = spawn().await;
     let c = client();

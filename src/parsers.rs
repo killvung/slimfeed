@@ -7,6 +7,8 @@ pub struct ItemDraft {
     pub url: String,
     pub author: Option<String>,
     pub body: Option<String>,
+    /// Short summary supplied by the source; `None` when it has none, never derived from `body`.
+    pub description: Option<String>,
     pub published_at: Option<String>,
     pub score: Option<i64>,
 }
@@ -131,6 +133,7 @@ fn draft(id: String, title: String, url: String) -> ItemDraft {
         url,
         author: None,
         body: None,
+        description: None,
         published_at: None,
         score: None,
     }
@@ -186,6 +189,7 @@ pub fn parse_lemmy(v: &Value, limit: usize) -> Vec<ItemDraft> {
                     .unwrap_or_default(),
             );
             d.body = nonempty(s(post, "body"));
+            d.description = nonempty(s(post, "embed_description"));
             d.published_at = nonempty(s(post, "published"));
             d.score = i(post, "score");
             d.author = p.get("creator").and_then(|c| nonempty(s(c, "name")));
@@ -218,6 +222,11 @@ pub fn parse_mastodon(v: &Value, limit: usize) -> Vec<ItemDraft> {
             );
             d.author = author;
             d.body = Some(text);
+            d.description = p
+                .get("card")
+                .and_then(|c| s(c, "description"))
+                .map(|t| strip_html(&t))
+                .filter(|t| !t.is_empty());
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "favourites_count");
             out.push(d);
@@ -257,6 +266,12 @@ pub fn parse_bluesky(v: &Value, limit: usize) -> Vec<ItemDraft> {
             );
             d.author = author;
             d.body = Some(text);
+            d.description = nonempty(
+                p.pointer("/embed/external/description")
+                    .or_else(|| rec.pointer("/embed/external/description"))
+                    .and_then(|x| x.as_str())
+                    .map(String::from),
+            );
             d.published_at = nonempty(s(rec, "createdAt"));
             if let Some(like) = p.get("likeCount").and_then(|x| x.as_i64()) {
                 d.score = Some(like);
@@ -287,6 +302,7 @@ pub fn parse_lobsters(v: &Value, limit: usize) -> Vec<ItemDraft> {
                     .unwrap_or_default(),
             );
             d.author = nonempty(s(p, "submitter"));
+            d.description = nonempty(s(p, "description_plain"));
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "score");
             out.push(d);
@@ -312,7 +328,7 @@ pub fn parse_devto(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 s(p, "url").unwrap_or_default(),
             );
             d.author = p.get("user").and_then(|u| nonempty(s(u, "username")));
-            d.body = nonempty(s(p, "description"));
+            d.description = nonempty(s(p, "description"));
             d.published_at = nonempty(s(p, "published_at"));
             d.score = i(p, "positive_reactions_count");
             out.push(d);
@@ -337,7 +353,7 @@ pub fn parse_github(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 title,
                 s(p, "html_url").unwrap_or_default(),
             );
-            d.body = nonempty(s(p, "description"));
+            d.description = nonempty(s(p, "description"));
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "stargazers_count");
             d.author = p.get("owner").and_then(|o| nonempty(s(o, "login")));
@@ -396,6 +412,7 @@ pub fn parse_wikipedia(v: &Value, limit: usize) -> Vec<ItemDraft> {
             let url = format!("https://en.wikipedia.org/wiki/{}", wiki_title_enc(&title));
             let mut d = draft(id, title, url);
             d.author = nonempty(s(p, "user"));
+            d.description = nonempty(s(p, "comment"));
             d.published_at = match p.get("timestamp") {
                 Some(Value::String(t)) => nonempty(Some(t.clone())),
                 Some(t) => t.as_i64().and_then(epoch_to_rfc3339),
@@ -448,6 +465,7 @@ pub fn parse_discourse(v: &Value, base: &str, limit: usize) -> Vec<ItemDraft> {
                 title,
                 format!("{base}/t/{slug}/{}", i(p, "id").unwrap_or(0)),
             );
+            d.description = nonempty(s(p, "excerpt").map(|t| decode_entities(&t)));
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "posts_count");
             out.push(d);
@@ -530,6 +548,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
         link: String,
         author: String,
         body: String,
+        description: String,
         date: String,
     }
     let mut reader = Reader::from_str(xml);
@@ -595,9 +614,10 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                                 f.link = txt;
                             }
                         }
-                        "description" | "summary" | "content" if f.body.is_empty() => {
-                            f.body = strip_html(&txt)
+                        "description" | "summary" if f.description.is_empty() => {
+                            f.description = strip_html(&txt)
                         }
+                        "content" | "encoded" if f.body.is_empty() => f.body = strip_html(&txt),
                         "author" | "name" | "creator" if f.author.is_empty() => {
                             f.author = strip_html(&txt)
                         }
@@ -623,6 +643,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                                 url: f.link,
                                 author: nonempty(Some(f.author)),
                                 body: nonempty(Some(f.body)),
+                                description: nonempty(Some(f.description)),
                                 published_at: nonempty(Some(f.date)),
                                 score: None,
                             });

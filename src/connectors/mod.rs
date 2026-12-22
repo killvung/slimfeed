@@ -97,7 +97,7 @@ impl Engine {
                 "https://api.stackexchange.com/2.3/questions?order=desc&sort=activity&site=stackoverflow&pagesize={limit}"
             ),
             Engine::Wikipedia => format!(
-                "https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges&rclimit={limit}&rcprop=user|timestamp|title|ids"
+                "https://en.wikipedia.org/w/api.php?action=query&format=json&list=recentchanges&rclimit={limit}&rcprop=user|timestamp|title|ids|comment"
             ),
             Engine::Arxiv => format!(
                 "https://export.arxiv.org/api/query?search_query=all:{}&start=0&max_results={limit}",

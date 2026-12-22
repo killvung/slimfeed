@@ -27,6 +27,9 @@
 			<strong>{item.title}</strong>
 		{/if}
 		<div class="meta">{meta(item)}</div>
+		{#if item.description}
+			<p class="description">{item.description}</p>
+		{/if}
 		{#if item.body}
 			<p>{excerpt(item.body)}</p>
 		{/if}
