@@ -8,7 +8,7 @@ async fn spawn() -> String {
     let n = N.fetch_add(1, Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!("fa-test-{}-{n}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let state = AppState::new(&path.to_string_lossy()).unwrap();
+    let state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -120,7 +120,6 @@ async fn custom_feed_items_are_not_visible_to_other_users() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: feed item URLs are rendered as links without a scheme check"]
 async fn dashboard_does_not_render_javascript_links() {
     let base = spawn().await;
     let c = client();
