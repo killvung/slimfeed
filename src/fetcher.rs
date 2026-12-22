@@ -54,3 +54,49 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
     db.record_fetch(user_id, &summary)?;
     Ok(summary)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(outcomes: &[(&str, Result<usize, &str>)]) -> FetchReport {
+        FetchReport {
+            outcomes: outcomes
+                .iter()
+                .map(|(id, r)| ConnectorOutcome {
+                    connector_id: id.to_string(),
+                    result: r.map_err(str::to_string),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn summary_lists_inserted_counts() {
+        assert_eq!(
+            report(&[("hackernews", Ok(20)), ("lemmy", Ok(0))]).summary(),
+            "hackernews:20 lemmy:0"
+        );
+    }
+
+    #[test]
+    fn summary_lists_errors() {
+        assert_eq!(
+            report(&[("reddit", Err("HTTP 403 Forbidden"))]).summary(),
+            "reddit:ERROR HTTP 403 Forbidden"
+        );
+    }
+
+    #[test]
+    fn summary_mixes_counts_and_errors_in_order() {
+        assert_eq!(
+            report(&[("a", Ok(3)), ("b", Err("timeout")), ("c", Ok(1))]).summary(),
+            "a:3 b:ERROR timeout c:1"
+        );
+    }
+
+    #[test]
+    fn summary_of_empty_run() {
+        assert_eq!(report(&[]).summary(), "no connectors enabled");
+    }
+}

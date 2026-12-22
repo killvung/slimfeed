@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use feed_aggregator::app::{router, AppState};
 use feed_aggregator::net::{is_public_ip, public_only};
+use serde_json::{json, Value};
 
 const FEED: &str = r#"<rss><channel><item><title>Internal secret</title><link>https://internal.example/1</link></item></channel></rss>"#;
 
@@ -59,74 +60,64 @@ fn client() -> reqwest::Client {
         .unwrap()
 }
 
-/// Registers `name` with only `custom_rss` enabled, pointed at `url`; returns the
-/// session cookie.
-async fn user_with_custom_rss(c: &reqwest::Client, base: &str, name: &str, url: &str) -> String {
+async fn register(c: &reqwest::Client, base: &str, name: &str) -> String {
     let r = c
-        .post(format!("{base}/register"))
-        .form(&[("username", name), ("password", "secret123")])
+        .post(format!("{base}/api/auth/register"))
+        .json(&json!({ "username": name, "password": "secret123" }))
         .send()
         .await
         .unwrap();
-    let session = r.headers()["set-cookie"]
+    assert_eq!(r.status(), 201, "register {name}");
+    r.headers()["set-cookie"]
         .to_str()
         .unwrap()
         .split(';')
         .next()
         .unwrap()
-        .to_string();
+        .to_string()
+}
+
+async fn patch(c: &reqwest::Client, base: &str, session: &str, id: &str, body: Value) {
+    let r = c
+        .patch(format!("{base}/api/connectors/{id}"))
+        .header("cookie", session)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "PATCH {id} {body}");
+}
+
+/// Registers `name` with only `custom_rss` enabled, pointed at `url`; returns the
+/// session cookie.
+async fn user_with_custom_rss(c: &reqwest::Client, base: &str, name: &str, url: &str) -> String {
+    let session = register(c, base, name).await;
     for id in ["lemmy", "hackernews", "rss_bbc"] {
-        c.post(format!("{base}/connectors/{id}/toggle"))
-            .header("cookie", &session)
-            .form(&[("x", "")])
-            .send()
-            .await
-            .unwrap();
+        patch(c, base, &session, id, json!({ "enabled": false })).await;
     }
-    let cfg = serde_json::json!({ "url": url }).to_string();
-    c.post(format!("{base}/connectors/custom_rss/config"))
-        .header("cookie", &session)
-        .form(&[("config", cfg.as_str())])
-        .send()
-        .await
-        .unwrap();
-    c.post(format!("{base}/connectors/custom_rss/toggle"))
-        .header("cookie", &session)
-        .form(&[("enabled", "on")])
-        .send()
-        .await
-        .unwrap();
+    patch(
+        c,
+        base,
+        &session,
+        "custom_rss",
+        json!({ "config": { "url": url } }),
+    )
+    .await;
+    patch(c, base, &session, "custom_rss", json!({ "enabled": true })).await;
     session
 }
 
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        match (b[i], s.get(i + 1..i + 3).map(|h| u8::from_str_radix(h, 16))) {
-            (b'%', Some(Ok(v))) => {
-                out.push(v);
-                i += 3;
-            }
-            (c, _) => {
-                out.push(c);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// Runs a fetch and returns (decoded fetch summary redirect location, feed JSON).
-async fn fetch(c: &reqwest::Client, base: &str, session: &str) -> (String, serde_json::Value) {
+/// Runs a fetch and returns (fetch summary, feed JSON).
+async fn fetch(c: &reqwest::Client, base: &str, session: &str) -> (String, Value) {
     let r = c
-        .post(format!("{base}/fetch"))
+        .post(format!("{base}/api/fetch"))
         .header("cookie", session)
         .send()
         .await
         .unwrap();
-    let loc = percent_decode(r.headers()["location"].to_str().unwrap());
+    assert_eq!(r.status(), 200, "POST /api/fetch");
+    let result: Value = r.json().await.unwrap();
+    let summary = result["summary"].as_str().unwrap().to_string();
     let feed = c
         .get(format!("{base}/api/feed"))
         .header("cookie", session)
@@ -136,7 +127,139 @@ async fn fetch(c: &reqwest::Client, base: &str, session: &str) -> (String, serde
         .json()
         .await
         .unwrap();
-    (loc, feed)
+    (summary, feed)
+}
+
+async fn mastodon_enabled(c: &reqwest::Client, base: &str, session: &str) -> bool {
+    let v: Value = c
+        .get(format!("{base}/api/connectors"))
+        .header("cookie", session)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    v.as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == "mastodon")
+        .unwrap()["enabled"]
+        .as_bool()
+        .unwrap()
+}
+
+async fn assert_forbidden(r: reqwest::Response) {
+    assert_eq!(r.status(), 403);
+    let body: Value = r.json().await.unwrap();
+    assert_eq!(body, json!({ "error": "forbidden" }));
+}
+
+#[tokio::test]
+async fn cross_site_origin_is_rejected() {
+    let base = spawn(true).await;
+    let c = client();
+    let s = register(&c, &base, "victim").await;
+
+    let r = c
+        .patch(format!("{base}/api/connectors/mastodon"))
+        .header("cookie", &s)
+        .header("origin", "https://evil.example")
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(r).await;
+    assert!(
+        !mastodon_enabled(&c, &base, &s).await,
+        "cross-site PATCH applied"
+    );
+
+    let r = c
+        .post(format!("{base}/api/auth/register"))
+        .header("origin", "https://evil.example")
+        .json(&json!({ "username": "csrf", "password": "secret123" }))
+        .send()
+        .await
+        .unwrap();
+    assert!(r.headers().get("set-cookie").is_none());
+    assert_forbidden(r).await;
+
+    // a port mismatch is another origin
+    let port: u16 = base.rsplit(':').next().unwrap().parse().unwrap();
+    let other_port = port.wrapping_add(1);
+    let r = c
+        .post(format!("{base}/api/auth/logout"))
+        .header("cookie", &s)
+        .header("origin", format!("http://127.0.0.1:{other_port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(r).await;
+
+    // safe methods are not guarded
+    let r = c
+        .get(format!("{base}/api/me"))
+        .header("cookie", &s)
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+}
+
+#[tokio::test]
+async fn sec_fetch_site_cross_site_is_rejected() {
+    let base = spawn(true).await;
+    let c = client();
+    let s = register(&c, &base, "victim").await;
+    let r = c
+        .post(format!("{base}/api/auth/logout"))
+        .header("cookie", &s)
+        .header("sec-fetch-site", "cross-site")
+        .send()
+        .await
+        .unwrap();
+    assert_forbidden(r).await;
+    let r = c
+        .get(format!("{base}/api/me"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "cross-site logout ended the session");
+}
+
+#[tokio::test]
+async fn same_origin_requests_are_allowed() {
+    let base = spawn(true).await;
+    let c = client();
+    let r = c
+        .post(format!("{base}/api/auth/register"))
+        .header("origin", &base)
+        .header("sec-fetch-site", "same-origin")
+        .json(&json!({ "username": "local", "password": "secret123" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 201);
+    let s = r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let r = c
+        .patch(format!("{base}/api/connectors/mastodon"))
+        .header("cookie", &s)
+        .header("origin", &base)
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(mastodon_enabled(&c, &base, &s).await);
 }
 
 #[tokio::test]
@@ -156,12 +279,12 @@ async fn protected_app_does_not_fetch_loopback_urls() {
     .enumerate()
     {
         let s = user_with_custom_rss(&c, &base, &format!("mallory{i}"), url).await;
-        let (loc, feed) = fetch(&c, &base, &s).await;
+        let (summary, feed) = fetch(&c, &base, &s).await;
         assert!(
-            loc.contains("custom_rss:ERROR") && loc.contains("public"),
-            "{url}: summary {loc}"
+            summary.contains("custom_rss:ERROR") && summary.contains("public"),
+            "{url}: summary {summary}"
         );
-        assert_eq!(feed, serde_json::json!([]), "{url}");
+        assert_eq!(feed, json!([]), "{url}");
     }
     assert_eq!(hits.load(Ordering::SeqCst), 0, "local server was contacted");
 }
@@ -173,8 +296,8 @@ async fn allow_private_app_fetches_loopback_urls() {
     let (addr, hits) = counting_feed().await;
     let url = format!("http://{addr}/feed.xml");
     let s = user_with_custom_rss(&c, &base, "trusted", &url).await;
-    let (loc, feed) = fetch(&c, &base, &s).await;
-    assert!(loc.contains("custom_rss:1"), "summary {loc}");
+    let (summary, feed) = fetch(&c, &base, &s).await;
+    assert!(summary.contains("custom_rss:1"), "summary {summary}");
     assert!(feed.to_string().contains("Internal secret"));
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }

@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use feed_aggregator::app::{router, AppState};
+use serde_json::{json, Value};
 
 static N: AtomicU32 = AtomicU32::new(0);
 
@@ -32,6 +33,78 @@ fn client() -> reqwest::Client {
         .unwrap()
 }
 
+/// The `session=...` pair from a response's `Set-Cookie`.
+fn session_of(r: &reqwest::Response) -> String {
+    r.headers()
+        .get("set-cookie")
+        .expect("no set-cookie")
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string()
+}
+
+async fn post_credentials(
+    c: &reqwest::Client,
+    base: &str,
+    path: &str,
+    name: &str,
+    password: &str,
+) -> reqwest::Response {
+    c.post(format!("{base}{path}"))
+        .json(&json!({ "username": name, "password": password }))
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Registers `name` and returns the session cookie.
+async fn register(c: &reqwest::Client, base: &str, name: &str) -> String {
+    let r = post_credentials(c, base, "/api/auth/register", name, "secret123").await;
+    assert_eq!(r.status(), 201, "register {name}");
+    session_of(&r)
+}
+
+async fn patch(
+    c: &reqwest::Client,
+    base: &str,
+    session: &str,
+    id: &str,
+    body: Value,
+) -> reqwest::Response {
+    c.patch(format!("{base}/api/connectors/{id}"))
+        .header("cookie", session)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn get_json(c: &reqwest::Client, base: &str, session: &str, path: &str) -> Value {
+    let r = c
+        .get(format!("{base}{path}"))
+        .header("cookie", session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "GET {path}");
+    r.json().await.unwrap()
+}
+
+/// Runs a fetch and returns the `FetchResult` JSON.
+async fn fetch(c: &reqwest::Client, base: &str, session: &str) -> Value {
+    let r = c
+        .post(format!("{base}/api/fetch"))
+        .header("cookie", session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200, "POST /api/fetch");
+    r.json().await.unwrap()
+}
+
 /// Registers `name`, disables every connector, then enables only `connector`
 /// pointed at `url`. Returns the session cookie.
 async fn user_with_only(
@@ -41,51 +114,34 @@ async fn user_with_only(
     connector: &str,
     url: &str,
 ) -> String {
-    let r = c
-        .post(format!("{base}/register"))
-        .form(&[("username", name), ("password", "secret123")])
-        .send()
-        .await
-        .unwrap();
-    let session = r.headers()["set-cookie"]
-        .to_str()
-        .unwrap()
-        .split(';')
-        .next()
-        .unwrap()
-        .to_string();
-    let v: serde_json::Value = c
-        .get(format!("{base}/api/connectors"))
-        .header("cookie", &session)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let session = register(c, base, name).await;
+    let v = get_json(c, base, &session, "/api/connectors").await;
     for conn in v.as_array().unwrap() {
         let id = conn["connector_id"].as_str().unwrap();
-        c.post(format!("{base}/connectors/{id}/toggle"))
-            .header("cookie", &session)
-            .form(&[("x", "")])
-            .send()
-            .await
-            .unwrap();
+        let r = patch(c, base, &session, id, json!({ "enabled": false })).await;
+        assert_eq!(r.status(), 200, "disable {id}");
     }
-    let cfg = serde_json::json!({ "url": url }).to_string();
-    c.post(format!("{base}/connectors/{connector}/config"))
-        .header("cookie", &session)
-        .form(&[("config", cfg.as_str())])
-        .send()
-        .await
-        .unwrap();
-    c.post(format!("{base}/connectors/{connector}/toggle"))
-        .header("cookie", &session)
-        .form(&[("enabled", "on")])
-        .send()
-        .await
-        .unwrap();
+    let r = patch(
+        c,
+        base,
+        &session,
+        connector,
+        json!({ "config": { "url": url } }),
+    )
+    .await;
+    assert_eq!(r.status(), 200, "configure {connector}");
+    let r = patch(c, base, &session, connector, json!({ "enabled": true })).await;
+    assert_eq!(r.status(), 200, "enable {connector}");
     session
+}
+
+async fn assert_error(r: reqwest::Response, status: u16) -> String {
+    assert_eq!(r.status(), status);
+    let body: Value = r.json().await.expect("error body is JSON");
+    body["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no error message in {body}"))
+        .to_string()
 }
 
 #[tokio::test]
@@ -97,22 +153,10 @@ async fn custom_feed_items_are_not_visible_to_other_users() {
     )
     .await;
     let alice = user_with_only(&c, &base, "alice", "custom_rss", &feed).await;
-    c.post(format!("{base}/fetch"))
-        .header("cookie", &alice)
-        .send()
-        .await
-        .unwrap();
+    fetch(&c, &base, &alice).await;
 
     let bob = user_with_only(&c, &base, "bob", "custom_rss", "http://127.0.0.1:1/bob.xml").await;
-    let feed: serde_json::Value = c
-        .get(format!("{base}/api/feed"))
-        .header("cookie", &bob)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
+    let feed = get_json(&c, &base, &bob, "/api/feed").await;
     assert!(
         !feed.to_string().contains("alice.example"),
         "bob sees alice's items: {feed}"
@@ -120,7 +164,7 @@ async fn custom_feed_items_are_not_visible_to_other_users() {
 }
 
 #[tokio::test]
-async fn dashboard_does_not_render_javascript_links() {
+async fn feed_does_not_expose_javascript_urls() {
     let base = spawn().await;
     let c = client();
     let feed = serve_feed(
@@ -128,29 +172,19 @@ async fn dashboard_does_not_render_javascript_links() {
     )
     .await;
     let s = user_with_only(&c, &base, "eve", "custom_rss", &feed).await;
-    c.post(format!("{base}/fetch"))
-        .header("cookie", &s)
-        .send()
-        .await
-        .unwrap();
-    let body = c
-        .get(format!("{base}/dashboard"))
-        .header("cookie", &s)
-        .send()
-        .await
+    fetch(&c, &base, &s).await;
+    let feed = get_json(&c, &base, &s, "/api/feed").await;
+    let item = feed
+        .as_array()
         .unwrap()
-        .text()
-        .await
-        .unwrap();
-    assert!(body.contains("Click me"), "item not rendered");
-    assert!(
-        !body.contains(r#"href="javascript:"#),
-        "javascript: link rendered"
-    );
+        .iter()
+        .find(|i| i["title"] == "Click me")
+        .unwrap_or_else(|| panic!("item not in feed: {feed}"));
+    assert_eq!(item["url"], Value::Null, "javascript: url exposed");
 }
 
 #[tokio::test]
-async fn fetch_summary_survives_redirect() {
+async fn fetch_summary_keeps_query_string() {
     let base = spawn().await;
     let c = client();
     let s = user_with_only(
@@ -161,130 +195,77 @@ async fn fetch_summary_survives_redirect() {
         "http://127.0.0.1:1/x?a=1&b=2",
     )
     .await;
-    let r = c
-        .post(format!("{base}/fetch"))
-        .header("cookie", &s)
-        .send()
-        .await
-        .unwrap();
-    let loc = r.headers()["location"].to_str().unwrap().to_string();
-    let body = c
-        .get(format!("{base}{loc}"))
-        .header("cookie", &s)
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
-    let msg = body
-        .split("<p><b>")
-        .nth(1)
-        .and_then(|m| m.split("</b></p>").next())
-        .unwrap_or_default();
-    assert!(
-        msg.contains("b=2"),
-        "message truncated to {msg:?}; location was {loc}"
-    );
+    let result = fetch(&c, &base, &s).await;
+    let summary = result["summary"].as_str().unwrap();
+    assert!(summary.contains("b=2"), "summary truncated to {summary:?}");
+    let rss = &result["results"][0];
+    assert_eq!(rss["connector_id"], "custom_rss");
+    assert_eq!(rss["inserted"], Value::Null);
+    assert!(rss["error"].as_str().unwrap().contains("b=2"), "{rss}");
 }
 
 #[tokio::test]
 async fn health_and_auth_flow_and_isolation() {
     let base = spawn().await;
-    let c = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let c = client();
 
     let r = c.get(format!("{base}/healthz")).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert!(r.text().await.unwrap().contains("ok"));
 
-    // unauth redirects to login
-    let r = c.get(format!("{base}/dashboard")).send().await.unwrap();
-    assert!(r.status().is_redirection());
-
-    // register alice
-    let r = c
-        .post(format!("{base}/register"))
-        .form(&[("username", "alice"), ("password", "secret123")])
-        .send()
-        .await
-        .unwrap();
-    assert!(r.status().is_redirection(), "status {}", r.status());
-    let cookie = r
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    assert!(cookie.contains("session="));
-
-    // bad login rejected (no cookie)
-    let r = c
-        .post(format!("{base}/login"))
-        .form(&[("username", "alice"), ("password", "wrong")])
-        .send()
-        .await
-        .unwrap();
+    // unauthenticated
+    let r = c.get(format!("{base}/api/me")).send().await.unwrap();
     assert_eq!(r.status(), 401);
 
-    // correct login works, dashboard lists connectors
-    let r = c
-        .post(format!("{base}/login"))
-        .form(&[("username", "alice"), ("password", "secret123")])
-        .send()
-        .await
-        .unwrap();
-    assert!(r.status().is_redirection());
-    let cookie2 = r
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    let session = cookie2.split(';').next().unwrap().to_string();
+    // register alice
+    let r = post_credentials(&c, &base, "/api/auth/register", "alice", "secret123").await;
+    assert_eq!(r.status(), 201);
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(cookie.contains("session=") && cookie.contains("HttpOnly"));
+    let me: Value = r.json().await.unwrap();
+    assert_eq!(me["username"], "alice");
 
-    let r = c
-        .get(format!("{base}/dashboard"))
-        .header("cookie", &session)
-        .send()
-        .await
-        .unwrap();
+    // bad login rejected (no cookie)
+    let r = post_credentials(&c, &base, "/api/auth/login", "alice", "wrong").await;
+    assert!(r.headers().get("set-cookie").is_none());
+    assert_eq!(assert_error(r, 401).await, "invalid credentials");
+
+    // correct login works
+    let r = post_credentials(&c, &base, "/api/auth/login", "alice", "secret123").await;
     assert_eq!(r.status(), 200);
-    let body = r.text().await.unwrap();
-    assert!(
-        body.contains("Lemmy"),
-        "dashboard missing connectors: {body:.200}"
-    );
+    let session = session_of(&r);
+    let me: Value = r.json().await.unwrap();
+    assert_eq!(me["username"], "alice");
+    let me = get_json(&c, &base, &session, "/api/me").await;
+    assert_eq!(me, json!({ "username": "alice" }));
 
-    // toggle a connector on, change its config; visible via API
-    let r = c
-        .post(format!("{base}/connectors/mastodon/toggle"))
-        .header("cookie", &session)
-        .form(&[("enabled", "on")])
-        .send()
-        .await
+    let v = get_json(&c, &base, &session, "/api/connectors").await;
+    let lemmy = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == "lemmy")
         .unwrap();
-    assert!(r.status().is_redirection());
-    let r = c
-        .post(format!("{base}/connectors/custom_rss/config"))
-        .header("cookie", &session)
-        .form(&[("config", r#"{"url":"https://example.com/feed.xml"}"#)])
-        .send()
-        .await
-        .unwrap();
-    assert!(r.status().is_redirection());
+    assert_eq!(lemmy["name"], "Lemmy");
+    assert_eq!(lemmy["engine"], "lemmy");
 
-    let r = c
-        .get(format!("{base}/api/connectors"))
-        .header("cookie", &session)
-        .send()
-        .await
-        .unwrap();
-    let v: serde_json::Value = r.json().await.unwrap();
+    // enable a connector, change another's config; visible via API
+    let r = patch(&c, &base, &session, "mastodon", json!({ "enabled": true })).await;
+    assert_eq!(r.status(), 200);
+    let updated: Value = r.json().await.unwrap();
+    assert_eq!(updated["connector_id"], "mastodon");
+    assert_eq!(updated["enabled"], true);
+    let r = patch(
+        &c,
+        &base,
+        &session,
+        "custom_rss",
+        json!({ "config": { "url": "https://example.com/feed.xml" } }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+
+    let v = get_json(&c, &base, &session, "/api/connectors").await;
     let arr = v.as_array().unwrap();
     let mast = arr
         .iter()
@@ -295,30 +276,11 @@ async fn health_and_auth_flow_and_isolation() {
         .iter()
         .find(|x| x["connector_id"] == "custom_rss")
         .unwrap();
-    assert!(rss["config"].to_string().contains("example.com"));
+    assert_eq!(rss["config"]["url"], "https://example.com/feed.xml");
 
     // second user isolated: mastodon disabled by default for bob
-    let r = c
-        .post(format!("{base}/register"))
-        .form(&[("username", "bob"), ("password", "secret123")])
-        .send()
-        .await
-        .unwrap();
-    let bcookie = r
-        .headers()
-        .get("set-cookie")
-        .unwrap()
-        .to_str()
-        .unwrap()
-        .to_string();
-    let bsession = bcookie.split(';').next().unwrap().to_string();
-    let r = c
-        .get(format!("{base}/api/connectors"))
-        .header("cookie", &bsession)
-        .send()
-        .await
-        .unwrap();
-    let v: serde_json::Value = r.json().await.unwrap();
+    let bsession = register(&c, &base, "bob").await;
+    let v = get_json(&c, &base, &bsession, "/api/connectors").await;
     let mast = v
         .as_array()
         .unwrap()
@@ -331,11 +293,144 @@ async fn health_and_auth_flow_and_isolation() {
     );
 
     // duplicate registration rejected
+    let r = post_credentials(&c, &base, "/api/auth/register", "alice", "secret123").await;
+    assert_eq!(r.status(), 409);
+
+    // logout ends the session
     let r = c
-        .post(format!("{base}/register"))
-        .form(&[("username", "alice"), ("password", "secret123")])
+        .post(format!("{base}/api/auth/logout"))
+        .header("cookie", &session)
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 409);
+    assert_eq!(r.status(), 204);
+    assert!(r.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .contains("Max-Age=0"));
+    let r = c
+        .get(format!("{base}/api/me"))
+        .header("cookie", &session)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn api_requires_login() {
+    let base = spawn().await;
+    let c = client();
+    let r = c.get(format!("{base}/api/me")).send().await.unwrap();
+    assert_eq!(assert_error(r, 401).await, "login required");
+    let r = c
+        .get(format!("{base}/api/connectors"))
+        .header("cookie", "session=bogus")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(assert_error(r, 401).await, "login required");
+    let r = c.post(format!("{base}/api/fetch")).send().await.unwrap();
+    assert_error(r, 401).await;
+}
+
+#[tokio::test]
+async fn logout_without_session_succeeds() {
+    let base = spawn().await;
+    let r = client()
+        .post(format!("{base}/api/auth/logout"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+}
+
+#[tokio::test]
+async fn patch_unknown_connector_is_404() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "dave").await;
+    let r = patch(
+        &c,
+        &base,
+        &s,
+        "no_such_connector",
+        json!({ "enabled": true }),
+    )
+    .await;
+    assert_eq!(assert_error(r, 404).await, "not found");
+}
+
+#[tokio::test]
+async fn patch_with_non_object_config_is_400() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "frank").await;
+    let r = patch(&c, &base, &s, "custom_rss", json!({ "config": [1, 2] })).await;
+    assert_error(r, 400).await;
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    let rss = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == "custom_rss")
+        .unwrap();
+    assert!(rss["config"].is_object(), "config overwritten: {rss}");
+}
+
+#[tokio::test]
+async fn duplicate_username_is_409() {
+    let base = spawn().await;
+    let c = client();
+    register(&c, &base, "grace").await;
+    let r = post_credentials(&c, &base, "/api/auth/register", "grace", "other-pass").await;
+    assert!(r.headers().get("set-cookie").is_none());
+    assert_eq!(assert_error(r, 409).await, "username taken");
+}
+
+#[tokio::test]
+async fn short_password_is_400() {
+    let base = spawn().await;
+    let c = client();
+    let r = post_credentials(&c, &base, "/api/auth/register", "heidi", "123").await;
+    assert!(r.headers().get("set-cookie").is_none());
+    assert_eq!(
+        assert_error(r, 400).await,
+        "username required, password >= 6 chars"
+    );
+}
+
+#[tokio::test]
+async fn malformed_json_is_400() {
+    let base = spawn().await;
+    let c = client();
+    let r = c
+        .post(format!("{base}/api/auth/register"))
+        .header("content-type", "application/json")
+        .body(r#"{"username":"ivan","#)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 400).await;
+
+    let s = register(&c, &base, "ivan").await;
+    let r = patch(&c, &base, &s, "mastodon", json!({ "enabled": "yes" })).await;
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn openapi_spec_is_served() {
+    let base = spawn().await;
+    let r = client()
+        .get(format!("{base}/api/openapi.json"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let doc: Value = r.json().await.unwrap();
+    assert!(doc["paths"]["/api/feed"].is_object(), "{doc}");
+    assert_eq!(
+        doc,
+        serde_json::to_value(feed_aggregator::app::openapi()).unwrap()
+    );
 }
