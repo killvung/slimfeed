@@ -26,7 +26,10 @@ const INIT_SQL: &str = include_str!("../migrations/01_init.sql");
 /// `M::up(include_str!("../migrations/NN_name.sql"))`. Never edit or reorder an existing entry:
 /// databases already past it will not run it again.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up_with_hook(INIT_SQL, drop_legacy_items)])
+    Migrations::new(vec![
+        M::up_with_hook(INIT_SQL, drop_legacy_items),
+        M::up(include_str!("../migrations/02_item_description.sql")),
+    ])
 }
 
 /// `items` is a cache, so tables from before `user_id` existed are dropped rather than migrated.
@@ -59,6 +62,7 @@ pub struct ItemRow {
     pub url: String,
     pub author: Option<String>,
     pub body: Option<String>,
+    pub description: Option<String>,
     pub published_at: Option<String>,
 }
 
@@ -226,8 +230,8 @@ impl Db {
             } else {
                 it.external_id.clone()
             };
-            tx.execute("INSERT INTO items(user_id, source_id, external_id, title, url, author, body, published_at, score, fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
-                ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET title=excluded.title, url=excluded.url, author=excluded.author, body=excluded.body, published_at=excluded.published_at, score=excluded.score, fetched_at=excluded.fetched_at",
+            tx.execute("INSERT INTO items(user_id, source_id, external_id, title, url, author, body, description, published_at, score, fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET title=excluded.title, url=excluded.url, author=excluded.author, body=excluded.body, description=excluded.description, published_at=excluded.published_at, score=excluded.score, fetched_at=excluded.fetched_at",
                 params![
                     user_id,
                     source_id,
@@ -236,6 +240,7 @@ impl Db {
                     it.url,
                     it.author,
                     it.body.as_ref().map(|b| b.chars().take(2000).collect::<String>()),
+                    it.description.as_ref().map(|d| d.chars().take(500).collect::<String>()),
                     it.published_at,
                     it.score,
                     now()
@@ -250,7 +255,7 @@ impl Db {
     pub fn feed_for_user(&self, user_id: i64, limit: usize) -> DbResult<Vec<ItemRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.published_at FROM items i
+            "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.description, i.published_at FROM items i
              JOIN user_connectors uc ON uc.user_id = i.user_id AND uc.connector_id = i.source_id AND uc.enabled=1
              WHERE i.user_id=?1
              ORDER BY i.fetched_at DESC, i.id DESC LIMIT ?2",
@@ -263,7 +268,8 @@ impl Db {
                 url: r.get(3)?,
                 author: r.get(4)?,
                 body: r.get(5)?,
-                published_at: r.get(6)?,
+                description: r.get(6)?,
+                published_at: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -350,7 +356,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         let conn = db.conn();
-        assert_eq!(user_version(&conn), 1);
+        assert_eq!(user_version(&conn), 2);
         assert!(has_user_id(&conn));
         assert_eq!(item_count(&conn), 0);
     }
@@ -382,6 +388,50 @@ mod tests {
             db.user_credentials("alice").unwrap().map(|(id, _)| id),
             Some(id)
         );
-        assert_eq!(user_version(&db.conn()), 1);
+        assert_eq!(user_version(&db.conn()), 2);
+    }
+
+    fn db_with_enabled(connector_id: &str) -> (Db, i64) {
+        let db = Db::open(&temp_db()).unwrap();
+        let uid = db.insert_user("u", "hash").unwrap();
+        db.seed_connectors(uid, &[(connector_id, true, "{}".into())])
+            .unwrap();
+        (db, uid)
+    }
+
+    fn draft_with_description(description: Option<String>) -> ItemDraft {
+        ItemDraft {
+            external_id: "1".into(),
+            title: "T".into(),
+            url: "https://x/1".into(),
+            author: None,
+            body: None,
+            description,
+            published_at: None,
+            score: None,
+        }
+    }
+
+    #[test]
+    fn description_round_trips() {
+        let (db, uid) = db_with_enabled("hn");
+        db.upsert_items(uid, "hn", &[draft_with_description(Some("short".into()))])
+            .unwrap();
+        db.upsert_items(uid, "hn", &[draft_with_description(Some("updated".into()))])
+            .unwrap();
+
+        let rows = db.feed_for_user(uid, 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].description.as_deref(), Some("updated"));
+    }
+
+    #[test]
+    fn description_is_capped_at_500_chars() {
+        let (db, uid) = db_with_enabled("hn");
+        db.upsert_items(uid, "hn", &[draft_with_description(Some("é".repeat(600)))])
+            .unwrap();
+
+        let rows = db.feed_for_user(uid, 10).unwrap();
+        assert_eq!(rows[0].description.as_ref().unwrap().chars().count(), 500);
     }
 }
