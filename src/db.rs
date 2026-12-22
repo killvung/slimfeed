@@ -1,7 +1,7 @@
 use std::sync::{Mutex, MutexGuard};
 
-use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
-use rusqlite_migration::{Migrations, M};
+use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction};
+use rusqlite_migration::{HookResult, Migrations, M};
 use serde_json::Value;
 
 use crate::parsers::ItemDraft;
@@ -12,13 +12,35 @@ pub enum DbError {
     UsernameTaken,
     #[error("database error: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("migration failed: {0}")]
+    Migration(#[from] rusqlite_migration::Error),
 }
 
 pub type DbResult<T> = Result<T, DbError>;
 
+const INIT_SQL: &str = include_str!("../migrations/01_init.sql");
+
 /// Applied in order; progress is tracked in SQLite's `user_version`. Append only.
+///
+/// To change the schema, add `migrations/NN_name.sql` and append
+/// `M::up(include_str!("../migrations/NN_name.sql"))`. Never edit or reorder an existing entry:
+/// databases already past it will not run it again.
 fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(include_str!("../migrations/01_init.sql"))])
+    Migrations::new(vec![M::up_with_hook(INIT_SQL, drop_legacy_items)])
+}
+
+/// `items` is a cache, so tables from before `user_id` existed are dropped rather than migrated.
+fn drop_legacy_items(tx: &Transaction) -> HookResult {
+    let has_user_id: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='user_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_user_id {
+        tx.execute_batch("DROP TABLE items")?;
+        tx.execute_batch(INIT_SQL)?;
+    }
+    Ok(())
 }
 
 pub struct Db {
@@ -49,16 +71,8 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
 }
 
 impl Db {
-    pub fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
+    pub fn open(path: &str) -> DbResult<Self> {
         let mut conn = Connection::open(path)?;
-        // items is a cache: pre-user_id schemas are dropped rather than migrated.
-        let item_cols: Vec<String> = conn
-            .prepare("SELECT name FROM pragma_table_info('items')")?
-            .query_map([], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        if !item_cols.is_empty() && !item_cols.iter().any(|c| c == "user_id") {
-            conn.execute_batch("DROP TABLE items")?;
-        }
         migrations().to_latest(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -268,5 +282,106 @@ impl Db {
         let items: i64 = conn.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
         let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
         Ok((items, users))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    static N: AtomicU32 = AtomicU32::new(0);
+
+    const LEGACY_ITEMS: &str = "
+        CREATE TABLE items(id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, external_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', author TEXT, body TEXT, published_at TEXT, score INTEGER, fetched_at INTEGER NOT NULL, UNIQUE(source_id, external_id));
+        INSERT INTO items(source_id, external_id, title, fetched_at) VALUES('hn', '1', 'old', 0);
+    ";
+
+    fn temp_db() -> String {
+        let n = N.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!("fa-db-{}-{n}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path.to_string_lossy().into_owned()
+    }
+
+    fn user_version(conn: &Connection) -> i64 {
+        conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    fn has_user_id(conn: &Connection) -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='user_id')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    fn item_count(conn: &Connection) -> i64 {
+        conn.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn migrations_validate() {
+        migrations().validate().unwrap();
+    }
+
+    #[test]
+    fn open_returns_migration_error_when_db_is_ahead() {
+        let path = temp_db();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 99")
+            .unwrap();
+
+        assert!(matches!(Db::open(&path), Err(DbError::Migration(_))));
+    }
+
+    #[test]
+    fn upgrades_legacy_items() {
+        let path = temp_db();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(LEGACY_ITEMS)
+            .unwrap();
+
+        let db = Db::open(&path).unwrap();
+        let conn = db.conn();
+        assert_eq!(user_version(&conn), 1);
+        assert!(has_user_id(&conn));
+        assert_eq!(item_count(&conn), 0);
+    }
+
+    #[test]
+    fn legacy_cleanup_only_runs_before_v1() {
+        let path = temp_db();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("{LEGACY_ITEMS} PRAGMA user_version = 1;"))
+            .unwrap();
+
+        let db = Db::open(&path).unwrap();
+        let conn = db.conn();
+        assert!(!has_user_id(&conn));
+        assert_eq!(item_count(&conn), 1);
+    }
+
+    #[test]
+    fn reopen_is_noop() {
+        let path = temp_db();
+        let id = Db::open(&path)
+            .unwrap()
+            .insert_user("alice", "hash")
+            .unwrap();
+
+        let db = Db::open(&path).unwrap();
+        assert_eq!(
+            db.user_credentials("alice").unwrap().map(|(id, _)| id),
+            Some(id)
+        );
+        assert_eq!(user_version(&db.conn()), 1);
     }
 }
