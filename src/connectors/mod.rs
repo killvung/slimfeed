@@ -17,6 +17,18 @@ pub struct ConnectorDef {
     pub default_config: Value,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    #[error("{0}")]
+    InvalidConfig(String),
+    #[error("{0}")]
+    Http(String),
+    #[error("json: {0}")]
+    Decode(#[from] serde_json::Error),
+    #[error("timeout")]
+    Timeout,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
     Lemmy,
@@ -57,7 +69,7 @@ impl Engine {
         }
     }
 
-    pub fn url(self, cfg: &Value, limit: usize) -> Result<String, String> {
+    pub fn url(self, cfg: &Value, limit: usize) -> Result<String, FetchError> {
         let url = match self {
             Engine::Lemmy => format!(
                 "{}/api/v3/post/list?limit={limit}&type_=Local&sort=New",
@@ -101,7 +113,9 @@ impl Engine {
             Engine::Reddit => {
                 let sub = cfg_str(cfg, "subreddit", "rust");
                 if !sub.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
-                    return Err(format!("invalid subreddit {sub:?}"));
+                    return Err(FetchError::InvalidConfig(format!(
+                        "invalid subreddit {sub:?}"
+                    )));
                 }
                 format!(
                     "https://www.reddit.com/r/{}/hot.json?limit={limit}&raw_json=1",
@@ -110,13 +124,18 @@ impl Engine {
             }
         };
         if url.is_empty() {
-            return Err("no url configured".into());
+            return Err(FetchError::InvalidConfig("no url configured".into()));
         }
         Ok(url)
     }
 
-    pub fn parse(self, body: &str, cfg: &Value, limit: usize) -> Result<Vec<ItemDraft>, String> {
-        let json = || serde_json::from_str::<Value>(body).map_err(|e| format!("json: {e}"));
+    pub fn parse(
+        self,
+        body: &str,
+        cfg: &Value,
+        limit: usize,
+    ) -> Result<Vec<ItemDraft>, FetchError> {
+        let json = || serde_json::from_str::<Value>(body);
         Ok(match self {
             Engine::Lemmy => parse_lemmy(&json()?, limit),
             Engine::Hn => parse_hn(&json()?, limit),
@@ -144,9 +163,9 @@ pub async fn fetch_one(
     def: &ConnectorDef,
     cfg: &Value,
     limit: usize,
-) -> Result<Vec<ItemDraft>, String> {
+) -> Result<Vec<ItemDraft>, FetchError> {
     let url = def.engine.url(cfg, limit)?;
-    let body = get_text(client, &url).await?;
+    let body = get_text(client, &url).await.map_err(FetchError::Http)?;
     def.engine.parse(&body, cfg, limit)
 }
 

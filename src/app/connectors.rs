@@ -11,6 +11,7 @@ use serde_json::json;
 use super::html::page;
 use super::session::{ApiUser, CurrentUser};
 use super::AppState;
+use crate::error::{ApiError, AppError};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -34,10 +35,10 @@ async fn toggle(
     CurrentUser(uid): CurrentUser,
     Path(id): Path<String>,
     Form(f): Form<ToggleForm>,
-) -> Response {
+) -> Result<Response, AppError> {
     let enabled = matches!(f.enabled.as_deref(), Some("on") | Some("true") | Some("1"));
-    st.db.set_enabled(uid, &id, enabled);
-    Redirect::to("/dashboard#connectors").into_response()
+    st.db.set_enabled(uid, &id, enabled)?;
+    Ok(Redirect::to("/dashboard#connectors").into_response())
 }
 
 #[derive(Deserialize)]
@@ -50,10 +51,10 @@ async fn set_config(
     CurrentUser(uid): CurrentUser,
     Path(id): Path<String>,
     Form(f): Form<ConfigForm>,
-) -> Response {
-    match serde_json::from_str::<serde_json::Value>(&f.config) {
+) -> Result<Response, AppError> {
+    Ok(match serde_json::from_str::<serde_json::Value>(&f.config) {
         Ok(v) => {
-            st.db.set_config(uid, &id, v);
+            st.db.set_config(uid, &id, v)?;
             Redirect::to("/dashboard#connectors").into_response()
         }
         Err(_) => (
@@ -61,16 +62,19 @@ async fn set_config(
             Html(page("Config", "<h1>Invalid JSON config</h1>".into())),
         )
             .into_response(),
-    }
+    })
 }
 
-async fn api_connectors(State(st): State<AppState>, ApiUser(uid): ApiUser) -> Response {
+async fn api_connectors(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+) -> Result<Response, ApiError> {
     let defs = crate::connectors::all();
     let defmap: HashMap<&str, &crate::connectors::ConnectorDef> =
         defs.iter().map(|d| (d.id, d)).collect();
     let out: Vec<_> = st
         .db
-        .user_connectors(uid)
+        .user_connectors(uid)?
         .iter()
         .map(|u| {
             let meta = defmap.get(u.connector_id.as_str());
@@ -85,5 +89,5 @@ async fn api_connectors(State(st): State<AppState>, ApiUser(uid): ApiUser) -> Re
             })
         })
         .collect();
-    Json(json!(out)).into_response()
+    Ok(Json(json!(out)).into_response())
 }

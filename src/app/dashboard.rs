@@ -10,6 +10,7 @@ use super::session::CurrentUser;
 use super::AppState;
 use crate::connectors::ConnectorDef;
 use crate::db::{ItemRow, UserConnector};
+use crate::error::AppError;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/dashboard", get(dashboard))
@@ -19,10 +20,11 @@ async fn dashboard(
     State(st): State<AppState>,
     CurrentUser(uid): CurrentUser,
     Query(q): Query<HashMap<String, String>>,
-) -> Response {
-    let username = st.db.username(uid).unwrap_or_default();
-    let connectors_html = render_connectors(&crate::connectors::all(), &st.db.user_connectors(uid));
-    let feed_html = render_feed(&st.db.feed_for_user(uid, 100));
+) -> Result<Response, AppError> {
+    let username = st.db.username(uid)?.unwrap_or_default();
+    let connectors_html =
+        render_connectors(&crate::connectors::all(), &st.db.user_connectors(uid)?);
+    let feed_html = render_feed(&st.db.feed_for_user(uid, 100)?);
 
     let msg = q
         .get("msg")
@@ -39,7 +41,7 @@ async fn dashboard(
         connectors_html,
         feed_html
     );
-    page("Dashboard", body).into_response()
+    Ok(page("Dashboard", body).into_response())
 }
 
 fn render_connectors(defs: &[ConnectorDef], ucs: &[UserConnector]) -> String {

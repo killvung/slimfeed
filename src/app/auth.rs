@@ -8,6 +8,8 @@ use serde::Deserialize;
 use super::html::{esc, page};
 use super::session::{cookie_header, current_user, session_token, CLEAR_COOKIE};
 use super::AppState;
+use crate::db::DbError;
+use crate::error::AppError;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -17,12 +19,12 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/logout", post(logout))
 }
 
-async fn root(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    if current_user(&st, &headers).is_some() {
+async fn root(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
+    Ok(if current_user(&st, &headers)?.is_some() {
         Redirect::to("/dashboard").into_response()
     } else {
         Redirect::to("/login").into_response()
-    }
+    })
 }
 
 async fn login_page() -> Html<String> {
@@ -53,21 +55,23 @@ struct AuthForm {
     password: String,
 }
 
-async fn login_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) -> Response {
+fn logged_in(token: &str) -> Response {
+    (
+        [(header::SET_COOKIE, cookie_header(token))],
+        Redirect::to("/dashboard"),
+    )
+        .into_response()
+}
+
+async fn login_submit(
+    State(st): State<AppState>,
+    Form(f): Form<AuthForm>,
+) -> Result<Response, AppError> {
     let db = st.db.clone();
-    let uid = tokio::task::spawn_blocking(move || db.verify_user(&f.username, &f.password))
-        .await
-        .ok()
-        .flatten();
-    match uid {
-        Some(uid) => {
-            let token = st.db.create_session(uid);
-            (
-                [(header::SET_COOKIE, cookie_header(&token))],
-                Redirect::to("/dashboard"),
-            )
-                .into_response()
-        }
+    let uid =
+        tokio::task::spawn_blocking(move || db.verify_user(&f.username, &f.password)).await??;
+    Ok(match uid {
+        Some(uid) => logged_in(&st.db.create_session(uid)?),
         None => (
             StatusCode::UNAUTHORIZED,
             Html(page(
@@ -76,24 +80,18 @@ async fn login_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) -> Re
             )),
         )
             .into_response(),
-    }
+    })
 }
 
-async fn register_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) -> Response {
+async fn register_submit(
+    State(st): State<AppState>,
+    Form(f): Form<AuthForm>,
+) -> Result<Response, AppError> {
     let db = st.db.clone();
-    let res = tokio::task::spawn_blocking(move || db.create_user(&f.username, &f.password))
-        .await
-        .unwrap_or_else(|e| Err(e.to_string()));
-    match res {
-        Ok(uid) => {
-            let token = st.db.create_session(uid);
-            (
-                [(header::SET_COOKIE, cookie_header(&token))],
-                Redirect::to("/dashboard"),
-            )
-                .into_response()
-        }
-        Err(e) if e == "username taken" => (
+    let res = tokio::task::spawn_blocking(move || db.create_user(&f.username, &f.password)).await?;
+    Ok(match res {
+        Ok(uid) => logged_in(&st.db.create_session(uid)?),
+        Err(DbError::UsernameTaken) => (
             StatusCode::CONFLICT,
             Html(page(
                 "Register",
@@ -101,21 +99,22 @@ async fn register_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) ->
             )),
         )
             .into_response(),
-        Err(e) => (
+        Err(DbError::Invalid(msg)) => (
             StatusCode::BAD_REQUEST,
-            Html(page("Register", format!("<h1>{}</h1>", esc(&e)))),
+            Html(page("Register", format!("<h1>{}</h1>", esc(&msg)))),
         )
             .into_response(),
-    }
+        Err(e) => return Err(e.into()),
+    })
 }
 
-async fn logout(State(st): State<AppState>, headers: HeaderMap) -> Response {
+async fn logout(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
     if let Some(t) = session_token(&headers) {
-        st.db.delete_session(&t);
+        st.db.delete_session(&t)?;
     }
-    (
+    Ok((
         [(header::SET_COOKIE, CLEAR_COOKIE.to_string())],
         Redirect::to("/login"),
     )
-        .into_response()
+        .into_response())
 }

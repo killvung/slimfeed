@@ -10,7 +10,8 @@ use serde_json::json;
 
 use super::session::{ApiUser, CurrentUser};
 use super::AppState;
-use crate::connectors;
+use crate::connectors::{self, FetchError};
+use crate::error::{ApiError, AppError};
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
@@ -18,11 +19,19 @@ pub(super) fn routes() -> Router<AppState> {
         .route("/api/feed", get(api_feed))
 }
 
-async fn fetch_all(State(st): State<AppState>, CurrentUser(uid): CurrentUser) -> Response {
+async fn fetch_all(
+    State(st): State<AppState>,
+    CurrentUser(uid): CurrentUser,
+) -> Result<Response, AppError> {
     let defs = connectors::all();
     let defmap: HashMap<&str, &connectors::ConnectorDef> = defs.iter().map(|d| (d.id, d)).collect();
     let mut futs = vec![];
-    for uc in st.db.user_connectors(uid).into_iter().filter(|u| u.enabled) {
+    for uc in st
+        .db
+        .user_connectors(uid)?
+        .into_iter()
+        .filter(|u| u.enabled)
+    {
         if let Some(def) = defmap.get(uc.connector_id.as_str()) {
             let client = st.client.clone();
             let cfg = uc.config.clone();
@@ -40,13 +49,11 @@ async fn fetch_all(State(st): State<AppState>, CurrentUser(uid): CurrentUser) ->
     let results = join_all(futs).await;
     let mut parts = vec![];
     for (id, r) in results {
-        match r {
-            Ok(Ok(items)) => {
-                let n = st.db.upsert_items(uid, &id, &items);
-                parts.push(format!("{id}:{n}"));
-            }
+        let fetched = r.unwrap_or(Err(FetchError::Timeout));
+        match fetched.map(|items| st.db.upsert_items(uid, &id, &items)) {
+            Ok(Ok(n)) => parts.push(format!("{id}:{n}")),
             Ok(Err(e)) => parts.push(format!("{id}:ERROR {e}")),
-            Err(_) => parts.push(format!("{id}:ERROR timeout")),
+            Err(e) => parts.push(format!("{id}:ERROR {e}")),
         }
     }
     let summary = if parts.is_empty() {
@@ -54,8 +61,8 @@ async fn fetch_all(State(st): State<AppState>, CurrentUser(uid): CurrentUser) ->
     } else {
         parts.join(" ")
     };
-    st.db.record_fetch(uid, &summary);
-    Redirect::to(&format!("/dashboard?msg={}", percent_encode(&summary))).into_response()
+    st.db.record_fetch(uid, &summary)?;
+    Ok(Redirect::to(&format!("/dashboard?msg={}", percent_encode(&summary))).into_response())
 }
 
 fn percent_encode(s: &str) -> String {
@@ -74,7 +81,7 @@ async fn api_feed(
     State(st): State<AppState>,
     ApiUser(uid): ApiUser,
     Query(q): Query<HashMap<String, String>>,
-) -> Response {
+) -> Result<Response, ApiError> {
     let limit: usize = q
         .get("limit")
         .and_then(|v| v.parse().ok())
@@ -82,7 +89,7 @@ async fn api_feed(
         .min(500);
     let items: Vec<_> = st
         .db
-        .feed_for_user(uid, limit)
+        .feed_for_user(uid, limit)?
         .iter()
         .map(|i| {
             json!({
@@ -90,5 +97,5 @@ async fn api_feed(
         "author": i.author, "body": i.body, "published_at": i.published_at})
         })
         .collect();
-    Json(json!(items)).into_response()
+    Ok(Json(json!(items)).into_response())
 }

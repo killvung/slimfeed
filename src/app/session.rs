@@ -6,6 +6,8 @@ use axum::Json;
 use serde_json::json;
 
 use super::AppState;
+use crate::db::DbResult;
+use crate::error::{ApiError, AppError};
 
 pub(super) const CLEAR_COOKIE: &str = "session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
 
@@ -18,8 +20,11 @@ pub(super) fn session_token(headers: &HeaderMap) -> Option<String> {
         .map(|v| v.to_string())
 }
 
-pub(super) fn current_user(state: &AppState, headers: &HeaderMap) -> Option<i64> {
-    session_token(headers).and_then(|t| state.db.user_from_token(&t))
+pub(super) fn current_user(state: &AppState, headers: &HeaderMap) -> DbResult<Option<i64>> {
+    match session_token(headers) {
+        Some(t) => state.db.user_from_token(&t),
+        None => Ok(None),
+    }
 }
 
 pub(super) fn cookie_header(token: &str) -> String {
@@ -41,9 +46,11 @@ impl FromRequestParts<AppState> for CurrentUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        current_user(state, &parts.headers)
-            .map(CurrentUser)
-            .ok_or_else(|| Redirect::to("/login").into_response())
+        match current_user(state, &parts.headers) {
+            Ok(Some(uid)) => Ok(CurrentUser(uid)),
+            Ok(None) => Err(Redirect::to("/login").into_response()),
+            Err(e) => Err(AppError::from(e).into_response()),
+        }
     }
 }
 
@@ -56,14 +63,14 @@ impl FromRequestParts<AppState> for ApiUser {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        current_user(state, &parts.headers)
-            .map(ApiUser)
-            .ok_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(json!({"error":"login required"})),
-                )
-                    .into_response()
-            })
+        match current_user(state, &parts.headers) {
+            Ok(Some(uid)) => Ok(ApiUser(uid)),
+            Ok(None) => Err((
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"login required"})),
+            )
+                .into_response()),
+            Err(e) => Err(ApiError::from(e).into_response()),
+        }
     }
 }

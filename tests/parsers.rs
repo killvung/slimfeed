@@ -385,7 +385,8 @@ async fn reddit_subreddit_cannot_traverse_paths() {
         )
         .await;
         assert!(
-            res.as_ref().is_err_and(|e| e.contains("invalid subreddit")),
+            res.as_ref()
+                .is_err_and(|e| e.to_string().contains("invalid subreddit")),
             "{sub}: {res:?}"
         );
     }

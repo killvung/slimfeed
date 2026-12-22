@@ -2,7 +2,7 @@ mod auth;
 mod connectors;
 mod dashboard;
 mod feed;
-mod html;
+pub(crate) mod html;
 mod session;
 mod status;
 
