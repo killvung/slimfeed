@@ -59,7 +59,7 @@ fn render_connectors(defs: &[ConnectorDef], ucs: &[UserConnector]) -> String {
 <span class="meta">{}</span></div>"#,
             esc(d.name),
             esc(d.category),
-            esc(d.engine),
+            esc(d.engine.as_str()),
             d.id,
             if enabled { "checked" } else { "" },
             d.id,

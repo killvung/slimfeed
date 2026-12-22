@@ -80,7 +80,7 @@ async fn api_connectors(State(st): State<AppState>, ApiUser(uid): ApiUser) -> Re
                 "config": u.config,
                 "name": meta.map(|m| m.name),
                 "category": meta.map(|m| m.category),
-                "engine": meta.map(|m| m.engine),
+                "engine": meta.map(|m| m.engine.as_str()),
                 "description": meta.map(|m| m.description)
             })
         })
