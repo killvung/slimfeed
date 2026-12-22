@@ -6,10 +6,12 @@ mod html;
 mod session;
 mod status;
 
-use crate::db::Db;
-use axum::Router;
 use std::sync::Arc;
 use std::time::Duration;
+
+use axum::Router;
+
+use crate::db::Db;
 
 #[derive(Clone)]
 pub struct AppState {

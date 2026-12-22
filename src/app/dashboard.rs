@@ -1,13 +1,15 @@
+use std::collections::HashMap;
+
+use axum::extract::{Query, State};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+
 use super::html::{esc, page};
 use super::session::CurrentUser;
 use super::AppState;
 use crate::connectors::ConnectorDef;
 use crate::db::{ItemRow, UserConnector};
-use axum::extract::{Query, State};
-use axum::response::{IntoResponse, Response};
-use axum::routing::get;
-use axum::Router;
-use std::collections::HashMap;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new().route("/dashboard", get(dashboard))

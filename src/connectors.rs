@@ -1,5 +1,6 @@
-use crate::parsers::*;
 use serde_json::{json, Value};
+
+use crate::parsers::*;
 
 pub struct ConnectorDef {
     pub id: &'static str,

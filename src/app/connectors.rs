@@ -1,6 +1,5 @@
-use super::html::page;
-use super::session::{ApiUser, CurrentUser};
-use super::AppState;
+use std::collections::HashMap;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{Html, IntoResponse, Redirect, Response};
@@ -8,7 +7,10 @@ use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use serde::Deserialize;
 use serde_json::json;
-use std::collections::HashMap;
+
+use super::html::page;
+use super::session::{ApiUser, CurrentUser};
+use super::AppState;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

@@ -1,5 +1,5 @@
-use crate::connectors;
-use crate::parsers::ItemDraft;
+use std::sync::Mutex;
+
 use argon2::password_hash::{
     rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
 };
@@ -7,7 +7,9 @@ use argon2::Argon2;
 use rusqlite::{params, Connection};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::sync::Mutex;
+
+use crate::connectors;
+use crate::parsers::ItemDraft;
 
 pub struct Db {
     conn: Mutex<Connection>,

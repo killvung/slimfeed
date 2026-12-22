@@ -1,14 +1,16 @@
-use super::session::{ApiUser, CurrentUser};
-use super::AppState;
-use crate::connectors;
+use std::collections::HashMap;
+use std::time::Duration;
+
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures::future::join_all;
 use serde_json::json;
-use std::collections::HashMap;
-use std::time::Duration;
+
+use super::session::{ApiUser, CurrentUser};
+use super::AppState;
+use crate::connectors;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

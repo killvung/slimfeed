@@ -1,5 +1,6 @@
-use feed_aggregator::app::{router, AppState};
 use std::sync::atomic::{AtomicU32, Ordering};
+
+use feed_aggregator::app::{router, AppState};
 
 static N: AtomicU32 = AtomicU32::new(0);
 

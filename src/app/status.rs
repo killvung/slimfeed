@@ -1,10 +1,11 @@
-use super::AppState;
-use crate::connectors;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde_json::json;
+
+use super::AppState;
+use crate::connectors;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()

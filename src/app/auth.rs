@@ -1,12 +1,13 @@
-use super::html::{esc, page};
-use super::session::{cookie_header, current_user, session_token, CLEAR_COOKIE};
-use super::AppState;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Form, Router};
 use serde::Deserialize;
+
+use super::html::{esc, page};
+use super::session::{cookie_header, current_user, session_token, CLEAR_COOKIE};
+use super::AppState;
 
 pub(super) fn routes() -> Router<AppState> {
     Router::new()
