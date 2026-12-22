@@ -1,9 +1,4 @@
-mod api;
-mod auth;
-mod connectors;
-mod dashboard;
-mod feed;
-pub(crate) mod html;
+pub(crate) mod api;
 mod session;
 mod status;
 mod web;
@@ -11,7 +6,8 @@ mod web;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
+use axum::routing::get;
+use axum::{Json, Router};
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
@@ -62,13 +58,11 @@ impl AppState {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
-        .merge(auth::routes())
-        .merge(dashboard::routes())
-        .merge(connectors::routes())
-        .merge(feed::routes())
+    let (api, spec) = api::router().split_for_parts();
+    api.route("/api/openapi.json", get(move || async move { Json(spec) }))
         .merge(status::routes())
         .fallback(web::spa)
+        .layer(axum::middleware::from_fn(session::csrf_guard))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
