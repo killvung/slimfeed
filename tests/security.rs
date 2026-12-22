@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use feed_aggregator::app::{router, AppState};
-use feed_aggregator::connectors::{is_public_ip, public_only};
+use feed_aggregator::net::{is_public_ip, public_only};
 
 const FEED: &str = r#"<rss><channel><item><title>Internal secret</title><link>https://internal.example/1</link></item></channel></rss>"#;
 

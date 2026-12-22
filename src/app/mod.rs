@@ -37,7 +37,7 @@ impl AppState {
             .timeout(Duration::from_secs(20))
             .gzip(true);
         if !allow_private {
-            builder = crate::connectors::public_only(builder);
+            builder = crate::net::public_only(builder);
         }
         Ok(Self {
             db: Arc::new(Db::open(db_path)?),
