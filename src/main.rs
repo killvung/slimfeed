@@ -1,17 +1,18 @@
+use feed_aggregator::app::{router, AppState};
+use feed_aggregator::config::Config;
+
 #[tokio::main]
 async fn main() {
-    let db_path = std::env::var("DB_PATH").unwrap_or_else(|_| "feeds.db".into());
-    let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
-    let port: u16 = std::env::var("PORT")
-        .ok()
-        .and_then(|p| p.parse().ok())
-        .unwrap_or(3000);
-    let state = feed_aggregator::app::AppState::new(&db_path).expect("db init");
-    let app = feed_aggregator::app::router(state);
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+    let cfg = Config::from_env();
+    let state = AppState::from_config(&cfg).expect("db init");
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port))
         .await
         .expect("bind");
-    println!("feed-aggregator listening on http://{host}:{port} db={db_path}");
+    println!(
+        "feed-aggregator listening on http://{}:{} db={}",
+        cfg.host, cfg.port, cfg.db_path
+    );
 
     axum::serve(listener, app).await.expect("serve");
 }

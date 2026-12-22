@@ -27,13 +27,8 @@ pub(super) fn current_user(state: &AppState, headers: &HeaderMap) -> DbResult<Op
     }
 }
 
-pub(super) fn cookie_header(token: &str) -> String {
-    // Opt-in only: browsers drop Secure cookies over plain-http localhost.
-    let secure = if std::env::var("COOKIE_SECURE").is_ok_and(|v| v == "1") {
-        "; Secure"
-    } else {
-        ""
-    };
+pub(super) fn cookie_header(token: &str, secure: bool) -> String {
+    let secure = if secure { "; Secure" } else { "" };
     format!("session={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800{secure}")
 }
 

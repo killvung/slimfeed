@@ -55,9 +55,9 @@ struct AuthForm {
     password: String,
 }
 
-fn logged_in(token: &str) -> Response {
+fn logged_in(st: &AppState, token: &str) -> Response {
     (
-        [(header::SET_COOKIE, cookie_header(token))],
+        [(header::SET_COOKIE, cookie_header(token, st.cookie_secure))],
         Redirect::to("/dashboard"),
     )
         .into_response()
@@ -71,7 +71,7 @@ async fn login_submit(
     let uid =
         tokio::task::spawn_blocking(move || auth::login(&db, &f.username, &f.password)).await??;
     Ok(match uid {
-        Some(uid) => logged_in(&auth::new_session(&st.db, uid)?),
+        Some(uid) => logged_in(&st, &auth::new_session(&st.db, uid)?),
         None => (
             StatusCode::UNAUTHORIZED,
             Html(page(
@@ -91,7 +91,7 @@ async fn register_submit(
     let res =
         tokio::task::spawn_blocking(move || auth::register(&db, &f.username, &f.password)).await?;
     Ok(match res {
-        Ok(uid) => logged_in(&auth::new_session(&st.db, uid)?),
+        Ok(uid) => logged_in(&st, &auth::new_session(&st.db, uid)?),
         Err(AuthError::UsernameTaken) => (
             StatusCode::CONFLICT,
             Html(page(
