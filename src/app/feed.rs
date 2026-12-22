@@ -42,7 +42,7 @@ async fn fetch_all(State(st): State<AppState>, CurrentUser(uid): CurrentUser) ->
     for (id, r) in results {
         match r {
             Ok(Ok(items)) => {
-                let n = st.db.upsert_items(&id, &items);
+                let n = st.db.upsert_items(uid, &id, &items);
                 parts.push(format!("{id}:{n}"));
             }
             Ok(Err(e)) => parts.push(format!("{id}:ERROR {e}")),
@@ -55,8 +55,19 @@ async fn fetch_all(State(st): State<AppState>, CurrentUser(uid): CurrentUser) ->
         parts.join(" ")
     };
     st.db.record_fetch(uid, &summary);
-    let encoded = summary.replace(' ', "%20").replace('#', "%23");
-    Redirect::to(&format!("/dashboard?msg={encoded}")).into_response()
+    Redirect::to(&format!("/dashboard?msg={}", percent_encode(&summary))).into_response()
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 async fn api_feed(

@@ -89,7 +89,6 @@ async fn user_with_only(
 }
 
 #[tokio::test]
-#[ignore = "known bug: items are shared per source_id, so per-user feeds leak across users"]
 async fn custom_feed_items_are_not_visible_to_other_users() {
     let base = spawn().await;
     let c = client();
@@ -152,7 +151,6 @@ async fn dashboard_does_not_render_javascript_links() {
 }
 
 #[tokio::test]
-#[ignore = "known bug: fetch summary is not URL-encoded, so '&' truncates the message"]
 async fn fetch_summary_survives_redirect() {
     let base = spawn().await;
     let c = client();

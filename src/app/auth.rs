@@ -54,7 +54,12 @@ struct AuthForm {
 }
 
 async fn login_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) -> Response {
-    match st.db.verify_user(&f.username, &f.password) {
+    let db = st.db.clone();
+    let uid = tokio::task::spawn_blocking(move || db.verify_user(&f.username, &f.password))
+        .await
+        .ok()
+        .flatten();
+    match uid {
         Some(uid) => {
             let token = st.db.create_session(uid);
             (
@@ -75,7 +80,11 @@ async fn login_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) -> Re
 }
 
 async fn register_submit(State(st): State<AppState>, Form(f): Form<AuthForm>) -> Response {
-    match st.db.create_user(&f.username, &f.password) {
+    let db = st.db.clone();
+    let res = tokio::task::spawn_blocking(move || db.create_user(&f.username, &f.password))
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+    match res {
         Ok(uid) => {
             let token = st.db.create_session(uid);
             (

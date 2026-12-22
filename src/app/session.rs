@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::AppState;
 
-pub(super) const CLEAR_COOKIE: &str = "session=; HttpOnly; Path=/; Max-Age=0";
+pub(super) const CLEAR_COOKIE: &str = "session=; HttpOnly; Path=/; SameSite=Lax; Max-Age=0";
 
 pub(super) fn session_token(headers: &HeaderMap) -> Option<String> {
     let cookie = headers.get(header::COOKIE)?.to_str().ok()?;
@@ -23,7 +23,13 @@ pub(super) fn current_user(state: &AppState, headers: &HeaderMap) -> Option<i64>
 }
 
 pub(super) fn cookie_header(token: &str) -> String {
-    format!("session={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800")
+    // Opt-in only: browsers drop Secure cookies over plain-http localhost.
+    let secure = if std::env::var("COOKIE_SECURE").is_ok_and(|v| v == "1") {
+        "; Secure"
+    } else {
+        ""
+    };
+    format!("session={token}; HttpOnly; Path=/; SameSite=Lax; Max-Age=604800{secure}")
 }
 
 pub(super) struct CurrentUser(pub i64);

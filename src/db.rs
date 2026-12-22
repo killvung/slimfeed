@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, OnceLock};
 
 use argon2::password_hash::{
     rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
@@ -37,14 +37,44 @@ pub fn hash_token(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
+fn hash_password(password: &str) -> Result<String, String> {
+    let salt = SaltString::generate(&mut OsRng);
+    Ok(Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| e.to_string())?
+        .to_string())
+}
+
+fn verify_password(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
+/// Verified against for unknown usernames so they take as long as a wrong password.
+fn dummy_hash() -> &'static str {
+    static HASH: OnceLock<String> = OnceLock::new();
+    HASH.get_or_init(|| hash_password("dummy-password").unwrap_or_default())
+}
+
 impl Db {
     pub fn open(path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let conn = Connection::open(path)?;
+        // items is a cache: pre-user_id schemas are dropped rather than migrated.
+        let item_cols: Vec<String> = conn
+            .prepare("SELECT name FROM pragma_table_info('items')")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_, _>>()?;
+        if !item_cols.is_empty() && !item_cols.iter().any(|c| c == "user_id") {
+            conn.execute_batch("DROP TABLE items")?;
+        }
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, pass_hash TEXT NOT NULL, created_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS sessions(token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS user_connectors(user_id INTEGER NOT NULL, connector_id TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, config_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(user_id, connector_id));
-             CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, source_id TEXT NOT NULL, external_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', author TEXT, body TEXT, published_at TEXT, score INTEGER, fetched_at INTEGER NOT NULL, UNIQUE(source_id, external_id));
+             CREATE TABLE IF NOT EXISTS items(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, source_id TEXT NOT NULL, external_id TEXT NOT NULL, title TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', author TEXT, body TEXT, published_at TEXT, score INTEGER, fetched_at INTEGER NOT NULL, UNIQUE(user_id, source_id, external_id));
              CREATE TABLE IF NOT EXISTS fetch_runs(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, started_at INTEGER NOT NULL, summary TEXT NOT NULL);"
         )?;
         Ok(Self {
@@ -52,16 +82,17 @@ impl Db {
         })
     }
 
+    fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Blocking (Argon2): call from `spawn_blocking`.
     pub fn create_user(&self, username: &str, password: &str) -> Result<i64, String> {
         if username.trim().is_empty() || password.len() < 6 {
             return Err("username required, password >= 6 chars".into());
         }
-        let salt = SaltString::generate(&mut OsRng);
-        let hash = Argon2::default()
-            .hash_password(password.as_bytes(), &salt)
-            .map_err(|e| e.to_string())?
-            .to_string();
-        let conn = self.conn.lock().unwrap();
+        let hash = hash_password(password)?;
+        let conn = self.conn();
         conn.execute(
             "INSERT INTO users(username, pass_hash, created_at) VALUES(?1,?2,?3)",
             params![username, hash, now()],
@@ -84,26 +115,27 @@ impl Db {
         Ok(id)
     }
 
+    /// Blocking (Argon2): call from `spawn_blocking`.
     pub fn verify_user(&self, username: &str, password: &str) -> Option<i64> {
-        let conn = self.conn.lock().unwrap();
-        let (id, hash): (i64, String) = conn
+        let row: Option<(i64, String)> = self
+            .conn()
             .query_row(
                 "SELECT id, pass_hash FROM users WHERE username=?1",
                 params![username],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .ok()?;
-        let parsed = PasswordHash::new(&hash).ok()?;
-        Argon2::default()
-            .verify_password(password.as_bytes(), &parsed)
-            .ok()?;
-        Some(id)
+            .ok();
+        match row {
+            Some((id, hash)) => verify_password(&hash, password).then_some(id),
+            None => {
+                verify_password(dummy_hash(), password);
+                None
+            }
+        }
     }
 
     pub fn username(&self, user_id: i64) -> Option<String> {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .query_row(
                 "SELECT username FROM users WHERE id=?1",
                 params![user_id],
@@ -117,34 +149,29 @@ impl Db {
         let mut buf = [0u8; 32];
         rand::rngs::OsRng.fill_bytes(&mut buf);
         let token = hex::encode(buf);
-        self.conn
-            .lock()
-            .unwrap()
-            .execute(
-                "INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?1,?2,?3)",
-                params![hash_token(&token), user_id, now() + 7 * 86400],
-            )
+        let conn = self.conn();
+        conn.execute("DELETE FROM sessions WHERE expires_at<?1", params![now()])
             .ok();
+        conn.execute(
+            "INSERT INTO sessions(token_hash, user_id, expires_at) VALUES(?1,?2,?3)",
+            params![hash_token(&token), user_id, now() + 7 * 86400],
+        )
+        .ok();
         token
     }
 
     pub fn user_from_token(&self, token: &str) -> Option<i64> {
-        let h = hash_token(token);
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM sessions WHERE expires_at<?1", params![now()])
-            .ok();
-        conn.query_row(
-            "SELECT user_id FROM sessions WHERE token_hash=?1",
-            params![h],
-            |r| r.get(0),
-        )
-        .ok()
+        self.conn()
+            .query_row(
+                "SELECT user_id FROM sessions WHERE token_hash=?1 AND expires_at>=?2",
+                params![hash_token(token), now()],
+                |r| r.get(0),
+            )
+            .ok()
     }
 
     pub fn delete_session(&self, token: &str) {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .execute(
                 "DELETE FROM sessions WHERE token_hash=?1",
                 params![hash_token(token)],
@@ -154,7 +181,7 @@ impl Db {
 
     /// Ensure rows exist for every registry connector (covers pre-registry rows).
     pub fn user_connectors(&self, user_id: i64) -> Vec<UserConnector> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         for def in connectors::all() {
             conn.execute(
                 "INSERT OR IGNORE INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
@@ -167,28 +194,26 @@ impl Db {
             )
             .ok();
         }
-        let mut stmt = conn
-            .prepare(
-                "SELECT connector_id, enabled, config_json FROM user_connectors WHERE user_id=?1 ORDER BY connector_id",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map(params![user_id], |r| {
-                let cfg: String = r.get(2)?;
-                Ok(UserConnector {
-                    connector_id: r.get(0)?,
-                    enabled: r.get::<_, i64>(1)? != 0,
-                    config: serde_json::from_str(&cfg).unwrap_or(Value::Object(Default::default())),
-                })
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT connector_id, enabled, config_json FROM user_connectors WHERE user_id=?1 ORDER BY connector_id",
+        ) else {
+            return vec![];
+        };
+        let Ok(rows) = stmt.query_map(params![user_id], |r| {
+            let cfg: String = r.get(2)?;
+            Ok(UserConnector {
+                connector_id: r.get(0)?,
+                enabled: r.get::<_, i64>(1)? != 0,
+                config: serde_json::from_str(&cfg).unwrap_or(Value::Object(Default::default())),
             })
-            .unwrap();
+        }) else {
+            return vec![];
+        };
         rows.filter_map(|r| r.ok()).collect()
     }
 
     pub fn set_enabled(&self, user_id: i64, connector_id: &str, enabled: bool) {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .execute(
                 "UPDATE user_connectors SET enabled=?1 WHERE user_id=?2 AND connector_id=?3",
                 params![enabled as i64, user_id, connector_id],
@@ -196,19 +221,33 @@ impl Db {
             .ok();
     }
 
+    /// Items fetched under the previous config are dropped when it changes.
     pub fn set_config(&self, user_id: i64, connector_id: &str, config: Value) {
-        self.conn
-            .lock()
-            .unwrap()
+        let mut conn = self.conn();
+        let Ok(tx) = conn.transaction() else {
+            return;
+        };
+        let changed = tx
             .execute(
-                "UPDATE user_connectors SET config_json=?1 WHERE user_id=?2 AND connector_id=?3",
+                "UPDATE user_connectors SET config_json=?1 WHERE user_id=?2 AND connector_id=?3 AND config_json<>?1",
                 params![config.to_string(), user_id, connector_id],
             )
+            .unwrap_or(0);
+        if changed > 0 {
+            tx.execute(
+                "DELETE FROM items WHERE user_id=?1 AND source_id=?2",
+                params![user_id, connector_id],
+            )
             .ok();
+        }
+        tx.commit().ok();
     }
 
-    pub fn upsert_items(&self, source_id: &str, items: &[ItemDraft]) -> usize {
-        let conn = self.conn.lock().unwrap();
+    pub fn upsert_items(&self, user_id: i64, source_id: &str, items: &[ItemDraft]) -> usize {
+        let mut conn = self.conn();
+        let Ok(tx) = conn.transaction() else {
+            return 0;
+        };
         let mut n = 0;
         for it in items {
             if it.external_id.is_empty() && it.url.is_empty() {
@@ -219,9 +258,10 @@ impl Db {
             } else {
                 it.external_id.clone()
             };
-            conn.execute("INSERT INTO items(source_id, external_id, title, url, author, body, published_at, score, fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
-                ON CONFLICT(source_id, external_id) DO UPDATE SET title=excluded.title, url=excluded.url, author=excluded.author, body=excluded.body, published_at=excluded.published_at, score=excluded.score, fetched_at=excluded.fetched_at",
+            let ok = tx.execute("INSERT INTO items(user_id, source_id, external_id, title, url, author, body, published_at, score, fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)
+                ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET title=excluded.title, url=excluded.url, author=excluded.author, body=excluded.body, published_at=excluded.published_at, score=excluded.score, fetched_at=excluded.fetched_at",
                 params![
+                    user_id,
                     source_id,
                     ext,
                     it.title.chars().take(500).collect::<String>(),
@@ -233,41 +273,45 @@ impl Db {
                     now()
                 ],
             )
-            .ok();
-            n += 1;
+            .is_ok();
+            if ok {
+                n += 1;
+            }
+        }
+        if tx.commit().is_err() {
+            return 0;
         }
         n
     }
 
     pub fn feed_for_user(&self, user_id: i64, limit: usize) -> Vec<ItemRow> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn
-            .prepare(
-                "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.published_at FROM items i
-             JOIN user_connectors uc ON uc.connector_id = i.source_id AND uc.user_id=?1 AND uc.enabled=1
+        let conn = self.conn();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.published_at FROM items i
+             JOIN user_connectors uc ON uc.user_id = i.user_id AND uc.connector_id = i.source_id AND uc.enabled=1
+             WHERE i.user_id=?1
              ORDER BY i.fetched_at DESC, i.id DESC LIMIT ?2",
-            )
-            .unwrap();
-        let rows = stmt
-            .query_map(params![user_id, limit as i64], |r| {
-                Ok(ItemRow {
-                    source_id: r.get(0)?,
-                    external_id: r.get(1)?,
-                    title: r.get(2)?,
-                    url: r.get(3)?,
-                    author: r.get(4)?,
-                    body: r.get(5)?,
-                    published_at: r.get(6)?,
-                })
+        ) else {
+            return vec![];
+        };
+        let Ok(rows) = stmt.query_map(params![user_id, limit as i64], |r| {
+            Ok(ItemRow {
+                source_id: r.get(0)?,
+                external_id: r.get(1)?,
+                title: r.get(2)?,
+                url: r.get(3)?,
+                author: r.get(4)?,
+                body: r.get(5)?,
+                published_at: r.get(6)?,
             })
-            .unwrap();
+        }) else {
+            return vec![];
+        };
         rows.filter_map(|r| r.ok()).collect()
     }
 
     pub fn record_fetch(&self, user_id: i64, summary: &str) {
-        self.conn
-            .lock()
-            .unwrap()
+        self.conn()
             .execute(
                 "INSERT INTO fetch_runs(user_id, started_at, summary) VALUES(?1,?2,?3)",
                 params![user_id, now(), summary],
@@ -276,7 +320,7 @@ impl Db {
     }
 
     pub fn counts(&self) -> (i64, i64) {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn();
         let items: i64 = conn
             .query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))
             .unwrap_or(0);
