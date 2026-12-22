@@ -7,6 +7,7 @@ use argon2::Argon2;
 use rand::RngCore;
 use sha2::{Digest, Sha256};
 
+use crate::connectors;
 use crate::db::{Db, DbError, DbResult};
 
 const SESSION_TTL_SECS: i64 = 7 * 86400;
@@ -64,7 +65,9 @@ pub fn register(db: &Db, username: &str, password: &str) -> Result<i64, AuthErro
         return Err(AuthError::InvalidInput);
     }
     let hash = hash_password(password)?;
-    Ok(db.insert_user(username, &hash)?)
+    let user_id = db.insert_user(username, &hash)?;
+    connectors::seed_for_user(db, user_id)?;
+    Ok(user_id)
 }
 
 /// Blocking (Argon2): call from `spawn_blocking`.

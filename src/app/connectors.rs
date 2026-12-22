@@ -72,9 +72,7 @@ async fn api_connectors(
     let defs = crate::connectors::all();
     let defmap: HashMap<&str, &crate::connectors::ConnectorDef> =
         defs.iter().map(|d| (d.id, d)).collect();
-    let out: Vec<_> = st
-        .db
-        .user_connectors(uid)?
+    let out: Vec<_> = crate::connectors::for_user(&st.db, uid)?
         .iter()
         .map(|u| {
             let meta = defmap.get(u.connector_id.as_str());

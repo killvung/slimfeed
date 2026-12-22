@@ -2,6 +2,7 @@ mod registry;
 
 use serde_json::Value;
 
+use crate::db::{Db, DbResult, UserConnector};
 use crate::net::get_text;
 use crate::parsers::*;
 
@@ -156,6 +157,21 @@ impl Engine {
             Engine::Reddit => parse_reddit(&json()?, limit),
         })
     }
+}
+
+/// Adds rows for registry connectors the user doesn't have yet, using registry defaults.
+pub fn seed_for_user(db: &Db, user_id: i64) -> DbResult<()> {
+    let defaults: Vec<_> = all()
+        .into_iter()
+        .map(|d| (d.id, d.default_enabled, d.default_config.to_string()))
+        .collect();
+    db.seed_connectors(user_id, &defaults)
+}
+
+/// The user's connector rows, including any registry connectors added since they registered.
+pub fn for_user(db: &Db, user_id: i64) -> DbResult<Vec<UserConnector>> {
+    seed_for_user(db, user_id)?;
+    db.user_connectors(user_id)
 }
 
 pub async fn fetch_one(

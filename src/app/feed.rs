@@ -26,9 +26,7 @@ async fn fetch_all(
     let defs = connectors::all();
     let defmap: HashMap<&str, &connectors::ConnectorDef> = defs.iter().map(|d| (d.id, d)).collect();
     let mut futs = vec![];
-    for uc in st
-        .db
-        .user_connectors(uid)?
+    for uc in connectors::for_user(&st.db, uid)?
         .into_iter()
         .filter(|u| u.enabled)
     {

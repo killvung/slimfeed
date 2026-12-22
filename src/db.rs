@@ -3,7 +3,6 @@ use std::sync::{Mutex, MutexGuard};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension};
 use serde_json::Value;
 
-use crate::connectors;
 use crate::parsers::ItemDraft;
 
 #[derive(Debug, thiserror::Error)]
@@ -83,14 +82,7 @@ impl Db {
                 e.into()
             }
         })?;
-        let id = conn.last_insert_rowid();
-        for def in connectors::all() {
-            conn.execute(
-                "INSERT INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
-                params![id, def.id, def.default_enabled as i64, def.default_config.to_string()],
-            )?;
-        }
-        Ok(id)
+        Ok(conn.last_insert_rowid())
     }
 
     /// Returns `(user_id, pass_hash)`.
@@ -146,20 +138,22 @@ impl Db {
         Ok(())
     }
 
-    /// Ensure rows exist for every registry connector (covers pre-registry rows).
-    pub fn user_connectors(&self, user_id: i64) -> DbResult<Vec<UserConnector>> {
-        let conn = self.conn();
-        for def in connectors::all() {
-            conn.execute(
+    /// Inserts `(connector_id, enabled, config_json)` rows; existing rows are left untouched.
+    pub fn seed_connectors(&self, user_id: i64, defaults: &[(&str, bool, String)]) -> DbResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (connector_id, enabled, config_json) in defaults {
+            tx.execute(
                 "INSERT OR IGNORE INTO user_connectors(user_id, connector_id, enabled, config_json) VALUES(?1,?2,?3,?4)",
-                params![
-                    user_id,
-                    def.id,
-                    def.default_enabled as i64,
-                    def.default_config.to_string()
-                ],
+                params![user_id, connector_id, *enabled as i64, config_json],
             )?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn user_connectors(&self, user_id: i64) -> DbResult<Vec<UserConnector>> {
+        let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT connector_id, enabled, config_json FROM user_connectors WHERE user_id=?1 ORDER BY connector_id",
         )?;

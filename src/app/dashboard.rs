@@ -8,7 +8,7 @@ use axum::Router;
 use super::html::{esc, page};
 use super::session::CurrentUser;
 use super::AppState;
-use crate::connectors::ConnectorDef;
+use crate::connectors::{self, ConnectorDef};
 use crate::db::{ItemRow, UserConnector};
 use crate::error::AppError;
 
@@ -23,7 +23,7 @@ async fn dashboard(
 ) -> Result<Response, AppError> {
     let username = st.db.username(uid)?.unwrap_or_default();
     let connectors_html =
-        render_connectors(&crate::connectors::all(), &st.db.user_connectors(uid)?);
+        render_connectors(&connectors::all(), &connectors::for_user(&st.db, uid)?);
     let feed_html = render_feed(&st.db.feed_for_user(uid, 100)?);
 
     let msg = q
