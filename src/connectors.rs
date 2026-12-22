@@ -229,7 +229,7 @@ async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, String>
     if !status.is_success() {
         return Err(format!("HTTP {status}"));
     }
-    Ok(resp.text().await.map_err(|e| e.to_string())?)
+    resp.text().await.map_err(|e| e.to_string())
 }
 
 pub async fn fetch_one(
