@@ -1,0 +1,32 @@
+body {
+	font-family: system-ui;
+	max-width: 900px;
+	margin: 2rem auto;
+	padding: 0 1rem;
+}
+
+.card {
+	border: 1px solid #ccc;
+	border-radius: 8px;
+	padding: 1rem;
+	margin: 0.5rem 0;
+}
+
+input,
+textarea {
+	max-width: 420px;
+	width: 90%;
+}
+
+input[type='checkbox'] {
+	width: auto;
+}
+
+.meta {
+	color: #666;
+	font-size: 0.85em;
+}
+
+.error {
+	color: #b00020;
+}
