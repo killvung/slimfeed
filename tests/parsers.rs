@@ -245,7 +245,7 @@ fn entities_are_decoded() {
 
     let rss = r#"<rss><channel><item><title>Libya</title><link>https://aj/1</link><description><![CDATA[Libya&#039;s commander]]></description></item></channel></rss>"#;
     assert_eq!(
-        parse_feed_xml(rss, 10)[0].body.as_deref(),
+        parse_feed_xml(rss, 10)[0].description.as_deref(),
         Some("Libya's commander")
     );
 
@@ -358,7 +358,7 @@ fn feed_xml_escaped_html_description_and_bare_ampersand() {
     let rss = r#"<rss><channel><item><title>AT&T &amp; co</title><link>https://x/1</link><description>&lt;p&gt;Tom &amp;amp; Jerry&lt;/p&gt;</description><creator>Ann</creator></item></channel></rss>"#;
     let it = parse_feed_xml(rss, 10);
     assert_eq!(it[0].title, "AT&T & co");
-    assert_eq!(it[0].body.as_deref(), Some("Tom & Jerry"));
+    assert_eq!(it[0].description.as_deref(), Some("Tom & Jerry"));
     assert_eq!(it[0].author.as_deref(), Some("Ann"));
 }
 
@@ -410,4 +410,160 @@ fn registry_has_18_plus_connectors_and_unique_ids() {
     ] {
         assert!(all.iter().any(|c| c.id == required), "missing {required}");
     }
+}
+
+#[test]
+fn devto_and_github_description_moves_out_of_body() {
+    let v = json!([{
+        "id": 9,
+        "title": "Dev",
+        "url": "https://dev.to/x",
+        "description": "A short intro"
+    }]);
+    let it = parse_devto(&v, 10);
+    assert_eq!(it[0].description.as_deref(), Some("A short intro"));
+    assert_eq!(it[0].body, None);
+
+    let v = json!({
+        "items": [{
+            "id": 3,
+            "full_name": "o/r",
+            "html_url": "https://github.com/o/r",
+            "description": "A repo"
+        }]
+    });
+    let it = parse_github(&v, 10);
+    assert_eq!(it[0].description.as_deref(), Some("A repo"));
+    assert_eq!(it[0].body, None);
+}
+
+#[test]
+fn feed_xml_splits_description_from_content() {
+    let rss = r#"<rss xmlns:content="http://purl.org/rss/1.0/modules/content/"><channel><item><title>T</title><link>https://x/1</link><description>Short &lt;b&gt;teaser&lt;/b&gt;</description><content:encoded><![CDATA[<p>Full article</p>]]></content:encoded></item></channel></rss>"#;
+    let it = parse_feed_xml(rss, 10);
+    assert_eq!(it[0].description.as_deref(), Some("Short teaser"));
+    assert_eq!(it[0].body.as_deref(), Some("Full article"));
+
+    let atom = r#"<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>urn:1</id><title>A</title><summary>The abstract</summary><content type="html">&lt;p&gt;Everything&lt;/p&gt;</content></entry></feed>"#;
+    let it = parse_feed_xml(atom, 10);
+    assert_eq!(it[0].description.as_deref(), Some("The abstract"));
+    assert_eq!(it[0].body.as_deref(), Some("Everything"));
+}
+
+#[test]
+fn lemmy_description_from_link_embed() {
+    let v = json!({
+        "posts": [{
+            "post": {
+                "id": 7,
+                "name": "Link post",
+                "url": "https://example.com",
+                "embed_description": "Preview text"
+            }
+        }]
+    });
+    assert_eq!(
+        parse_lemmy(&v, 10)[0].description.as_deref(),
+        Some("Preview text")
+    );
+}
+
+#[test]
+fn mastodon_description_from_link_card() {
+    let v = json!([{
+        "id": "11",
+        "uri": "https://fosstodon.org/@a/11",
+        "content": "<p>look</p>",
+        "card": { "description": "Card &amp; <b>text</b>" }
+    }]);
+    assert_eq!(
+        parse_mastodon(&v, 10)[0].description.as_deref(),
+        Some("Card & text")
+    );
+}
+
+#[test]
+fn bluesky_description_from_external_embed() {
+    let v = json!({
+        "posts": [
+            {
+                "uri": "at://did/x/1",
+                "record": { "text": "view embed" },
+                "embed": { "external": { "description": "From view" } }
+            },
+            {
+                "uri": "at://did/x/2",
+                "record": {
+                    "text": "record embed",
+                    "embed": { "external": { "description": "From record" } }
+                }
+            }
+        ]
+    });
+    let it = parse_bluesky(&v, 10);
+    assert_eq!(it[0].description.as_deref(), Some("From view"));
+    assert_eq!(it[1].description.as_deref(), Some("From record"));
+}
+
+#[test]
+fn lobsters_description_plain() {
+    let v = json!([
+        { "short_id": "a", "title": "With", "url": "https://x", "description_plain": "Text post body" },
+        { "short_id": "b", "title": "Without", "url": "https://y", "description_plain": "" }
+    ]);
+    let it = parse_lobsters(&v, 10);
+    assert_eq!(it[0].description.as_deref(), Some("Text post body"));
+    assert_eq!(it[1].description, None);
+}
+
+#[test]
+fn wikipedia_description_is_edit_comment() {
+    let v = json!({
+        "query": {
+            "recentchanges": [{
+                "rcid": 1,
+                "title": "Page",
+                "comment": "fix typo",
+                "timestamp": "2026-12-21T00:00:00Z"
+            }]
+        }
+    });
+    assert_eq!(
+        parse_wikipedia(&v, 10)[0].description.as_deref(),
+        Some("fix typo")
+    );
+
+    let all = feed_aggregator::connectors::all();
+    let def = all.iter().find(|c| c.id == "wikipedia").unwrap();
+    let url = def.engine.url(&json!({}), 10).unwrap();
+    assert!(url.contains("rcprop=") && url.contains("comment"), "{url}");
+}
+
+#[test]
+fn discourse_description_is_decoded_excerpt() {
+    let v = json!({
+        "topic_list": {
+            "topics": [{ "id": 2, "title": "T", "slug": "t", "excerpt": "Tips &amp; tricks&hellip;" }]
+        }
+    });
+    assert_eq!(
+        parse_discourse(&v, "https://meta.discourse.org", 10)[0]
+            .description
+            .as_deref(),
+        Some("Tips & tricks…")
+    );
+}
+
+#[test]
+fn sources_without_native_description_leave_it_empty() {
+    let hn = json!({ "hits": [{ "objectID": "1", "title": "a", "story_text": "x" }] });
+    assert_eq!(parse_hn(&hn, 10)[0].description, None);
+    let se = json!({ "items": [{ "question_id": 1, "title": "q", "link": "https://so/1" }] });
+    assert_eq!(parse_stackexchange(&se, 10)[0].description, None);
+    let oa = json!({ "results": [{ "id": "https://openalex.org/W1", "title": "p" }] });
+    assert_eq!(parse_openalex(&oa, 10)[0].description, None);
+    let rd = json!({ "data": { "children": [{ "data": { "id": "r1", "title": "t", "selftext": "self" } }] } });
+    let it = parse_reddit(&rd, 10);
+    assert_eq!(it[0].description, None);
+    assert_eq!(it[0].body.as_deref(), Some("self"));
 }
