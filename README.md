@@ -17,6 +17,7 @@ I built this to learn low-level development. My machines do not have much RAM, a
 - Thumbnails, a daily digest of top items, dark mode, and an installable PWA shell.
 - Outbound RSS of your feed plus an API token for other readers and scripts.
 - Optional public front page showing one account's feed without login.
+- Local AI, no model download: story clustering, "for you" taste ranking from saved/read items, and semantic search, all from hashed token/trigram embeddings computed in-process.
 - One binary. The web UI is built into it.
 - Data is stored in a single SQLite file.
 - No API keys needed for any source.
@@ -221,7 +222,7 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | GET | `/api/connectors/export/opml` | Your RSS sources as an OPML subscription list |
 | POST | `/api/discover` | Body: `{"url": "https://blog.example"}`. Returns feed candidates declared by the page. |
 | POST | `/api/discover/preview` | Body: `{"url": "...feed.xml"}`. Returns the first items. |
-| GET | `/api/feed?limit=50&offset=0&q=rust&unread=true&sort=score` | Newest first by publication time (or `sort=score`). Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
+| GET | `/api/feed?limit=50&offset=0&q=rust&unread=true&sort=score` | Newest first by publication time (or `sort=score`, `sort=taste`; add `mode=semantic` for embedding search). Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
 | PATCH | `/api/items/{source_id}/{external_id}` | Body: `{"read": true, "saved": true, "hidden": true}`. All fields optional. |
 | GET/POST | `/api/rules` | Hide rules matching title or author |
 | DELETE | `/api/rules/{id}` | Delete a rule |
@@ -229,6 +230,7 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | POST | `/api/token` | Create/rotate your API token (shown once) |
 | GET | `/api/feed.xml?token=...` | Your feed as outbound RSS |
 | GET | `/api/public/feed` | The `DEFAULT_USER` feed, no login |
+| GET | `/api/clusters?hours=72` | Near-duplicate story groups by embedding similarity |
 | POST | `/api/fetch` | Fetch all enabled connectors now |
 | GET | `/api/status` | Item, user and connector counts |
 | GET | `/healthz` | Returns `ok` |
