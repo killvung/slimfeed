@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::db::{Db, DbResult, UserConnector};
 use crate::net::get_text;
+pub use crate::net::FetchError;
 use crate::parsers::*;
 
 pub use registry::all;
@@ -16,18 +17,155 @@ pub struct ConnectorDef {
     pub description: &'static str,
     pub default_enabled: bool,
     pub default_config: Value,
+    /// Settings the user may change. Drives API validation and the settings form.
+    pub config_fields: &'static [ConfigField],
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum FetchError {
-    #[error("{0}")]
-    InvalidConfig(String),
-    #[error("{0}")]
-    Http(String),
-    #[error("json: {0}")]
-    Decode(#[from] serde_json::Error),
-    #[error("timeout")]
-    Timeout,
+impl ConnectorDef {
+    pub fn new(
+        id: &'static str,
+        name: &'static str,
+        category: &'static str,
+        engine: Engine,
+        description: &'static str,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            category,
+            engine,
+            description,
+            default_enabled: false,
+            default_config: Value::Object(Default::default()),
+            config_fields: &[],
+        }
+    }
+
+    pub fn default_enabled(mut self) -> Self {
+        self.default_enabled = true;
+        self
+    }
+
+    pub fn config(mut self, default_config: Value) -> Self {
+        self.default_config = default_config;
+        self
+    }
+
+    pub fn fields(mut self, config_fields: &'static [ConfigField]) -> Self {
+        self.config_fields = config_fields;
+        self
+    }
+}
+
+/// One user-editable connector setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConfigField {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub kind: ConfigFieldKind,
+    pub placeholder: &'static str,
+    pub help: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigFieldKind {
+    Text,
+    Url,
+    Query,
+    Subreddit,
+}
+
+impl ConfigFieldKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Url => "url",
+            Self::Query => "query",
+            Self::Subreddit => "subreddit",
+        }
+    }
+}
+
+impl ConfigField {
+    pub const fn url(key: &'static str, label: &'static str, placeholder: &'static str) -> Self {
+        Self {
+            key,
+            label,
+            kind: ConfigFieldKind::Url,
+            placeholder,
+            help: "",
+        }
+    }
+
+    pub const fn query(key: &'static str, label: &'static str, placeholder: &'static str) -> Self {
+        Self {
+            key,
+            label,
+            kind: ConfigFieldKind::Query,
+            placeholder,
+            help: "",
+        }
+    }
+
+    pub const fn subreddit() -> Self {
+        Self {
+            key: "subreddit",
+            label: "Subreddit",
+            kind: ConfigFieldKind::Subreddit,
+            placeholder: "rust",
+            help: "Name only, without r/.",
+        }
+    }
+}
+
+/// Checks a proposed config against the connector's declared fields.
+/// Unknown keys, non-string values, and malformed values are rejected so a
+/// typo cannot silently fall back to a default at fetch time.
+pub fn validate_config(def: &ConnectorDef, config: &Value) -> Result<(), String> {
+    let Some(obj) = config.as_object() else {
+        return Err("config must be a JSON object".into());
+    };
+    for (key, value) in obj {
+        let Some(field) = def.config_fields.iter().find(|f| f.key == key) else {
+            let allowed: Vec<_> = def.config_fields.iter().map(|f| f.key).collect();
+            return Err(if allowed.is_empty() {
+                format!("{} has no settings", def.name)
+            } else {
+                format!("unknown setting {key:?}; allowed: {}", allowed.join(", "))
+            });
+        };
+        let Some(text) = value.as_str() else {
+            return Err(format!("{} must be text", field.label));
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(format!("{} must not be empty", field.label));
+        }
+        match field.kind {
+            ConfigFieldKind::Url => {
+                if text.len() > 2000 {
+                    return Err(format!("{} is too long", field.label));
+                }
+                let url = reqwest::Url::parse(text)
+                    .map_err(|_| format!("{} must be a valid URL", field.label))?;
+                if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                    return Err(format!("{} must be an http(s) URL", field.label));
+                }
+            }
+            ConfigFieldKind::Subreddit => {
+                if text.len() > 50 || !text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    return Err("Subreddit must be letters, digits, or underscores".into());
+                }
+            }
+            ConfigFieldKind::Text | ConfigFieldKind::Query => {
+                if text.chars().count() > 200 {
+                    return Err(format!("{} is too long (200 characters max)", field.label));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +319,7 @@ pub async fn fetch_one(
     limit: usize,
 ) -> Result<Vec<ItemDraft>, FetchError> {
     let url = def.engine.url(cfg, limit)?;
-    let body = get_text(client, &url).await.map_err(FetchError::Http)?;
+    let body = get_text(client, &url).await?;
     def.engine.parse(&body, cfg, limit)
 }
 
@@ -205,4 +343,54 @@ fn urlenc(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn def(id: &str) -> ConnectorDef {
+        all().into_iter().find(|d| d.id == id).unwrap()
+    }
+
+    #[test]
+    fn every_default_config_validates() {
+        for d in all() {
+            assert_eq!(
+                validate_config(&d, &d.default_config),
+                Ok(()),
+                "{} default config",
+                d.id
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_and_mistyped_settings_are_rejected() {
+        let rss = def("custom_rss");
+        assert!(validate_config(&rss, &json!({"url": "https://x.example/f.xml"})).is_ok());
+        assert!(validate_config(&rss, &json!({"urll": "https://x.example/f.xml"})).is_err());
+        assert!(validate_config(&rss, &json!({"url": "not a url"})).is_err());
+        assert!(validate_config(&rss, &json!({"url": "ftp://x.example/f.xml"})).is_err());
+        assert!(validate_config(&rss, &json!({"url": 42})).is_err());
+        assert!(validate_config(&rss, &json!({"url": "  "})).is_err());
+        assert!(validate_config(&rss, &json!([1, 2])).is_err());
+    }
+
+    #[test]
+    fn connectors_without_settings_reject_config() {
+        let hn = def("hackernews");
+        assert!(validate_config(&hn, &json!({})).is_ok());
+        assert!(validate_config(&hn, &json!({"query": "rust"})).is_err());
+    }
+
+    #[test]
+    fn subreddit_setting_is_validated() {
+        let reddit = def("reddit");
+        assert!(validate_config(&reddit, &json!({"subreddit": "rust"})).is_ok());
+        assert!(validate_config(&reddit, &json!({"subreddit": "../etc"})).is_err());
+        assert!(validate_config(&reddit, &json!({"subreddit": "r/rust"})).is_err());
+    }
 }

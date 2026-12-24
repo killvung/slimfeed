@@ -1,8 +1,11 @@
 [package]
-name = "feed-aggregator"
+name = "slimfeed"
 version = "0.1.0"
 edition = "2021"
-default-run = "feed-aggregator"
+license = "MIT"
+description = "A small self-hosted feed reader: one Rust binary, SQLite, embedded web UI"
+repository = "https://github.com/killvung/slimfeed"
+default-run = "slimfeed"
 
 [dependencies]
 axum = "0.8"

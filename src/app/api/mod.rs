@@ -11,7 +11,11 @@ use super::AppState;
 
 #[derive(OpenApi)]
 #[openapi(
-    info(title = "feed-aggregator", description = "Personal feed aggregator API"),
+    info(
+        title = "slimfeed",
+        description = "Personal slimfeed API",
+        license(name = "MIT")
+    ),
     tags(
         (name = "auth", description = "Accounts and cookie sessions"),
         (name = "connectors", description = "Per-user connector settings"),
@@ -22,10 +26,7 @@ struct ApiDoc;
 
 /// Every documented `/api` route. Authentication is the `session` cookie.
 pub(super) fn router() -> OpenApiRouter<AppState> {
-    let mut doc = ApiDoc::openapi();
-    // The crate has no license; utoipa would emit an empty one.
-    doc.info.license = None;
-    OpenApiRouter::with_openapi(doc)
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
         .routes(routes!(auth::register))
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))

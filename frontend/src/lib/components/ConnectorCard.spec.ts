@@ -8,13 +8,22 @@ import ConnectorCard from './ConnectorCard.svelte';
 vi.mock('$app/navigation', () => ({ goto: vi.fn() }));
 
 const connector: Connector = {
-	connector_id: 'hackernews',
-	name: 'Hacker News',
+	connector_id: 'custom_rss',
+	name: 'Custom RSS/Atom',
 	category: 'news',
 	engine: 'rss',
-	description: 'Front page stories',
+	description: 'Any RSS/Atom URL you supply in config',
 	enabled: false,
-	config: { limit: 20 }
+	config: { url: 'https://example.com/feed.xml' },
+	config_fields: [
+		{
+			key: 'url',
+			label: 'Feed URL',
+			kind: 'url',
+			placeholder: 'https://example.com/feed.xml',
+			help: ''
+		}
+	]
 };
 
 /** Renders the card against a fake backend that echoes the patch onto the connector. */
@@ -28,56 +37,69 @@ function setup(respond?: (patch: Partial<Connector>) => Partial<Connector>) {
 	return backend;
 }
 
-async function saveConfig(text: string) {
-	await fireEvent.input(screen.getByRole('textbox'), { target: { value: text } });
-	await fireEvent.click(screen.getByRole('button', { name: /save/i }));
-}
-
 describe('ConnectorCard', () => {
-	it('shows name, category, engine and description', () => {
+	it('shows name, category, engine, description and declared fields', () => {
 		setup();
 
-		expect(screen.getByText('Hacker News')).toBeInTheDocument();
+		expect(screen.getByText('Custom RSS/Atom')).toBeInTheDocument();
 		expect(screen.getByText('[news] rss')).toBeInTheDocument();
-		expect(screen.getByText('Front page stories')).toBeInTheDocument();
-		expect(screen.getByRole('textbox')).toHaveValue(JSON.stringify({ limit: 20 }, null, 2));
+		expect(screen.getByText('Any RSS/Atom URL you supply in config')).toBeInTheDocument();
+		expect(screen.getByLabelText(/feed url/i)).toHaveValue('https://example.com/feed.xml');
 	});
 
-	it('rejects invalid JSON without sending a request', async () => {
+	it('renders no settings form for a connector without fields', () => {
+		const backend = fakeFetch(() => json(connector));
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		render(ConnectorCard, {
+			connector: { ...connector, config: {}, config_fields: [] },
+			api
+		});
+
+		expect(screen.queryByRole('textbox')).toBeNull();
+		expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+	});
+
+	it('rejects an empty field without sending a request', async () => {
 		const { fetch } = setup();
 
-		await saveConfig('{not json');
+		await fireEvent.input(screen.getByLabelText(/feed url/i), { target: { value: '  ' } });
+		await fireEvent.click(screen.getByRole('button', { name: /save/i }));
 
-		expect(await screen.findByRole('alert')).toHaveTextContent(/invalid json/i);
+		expect(await screen.findByRole('alert')).toHaveTextContent(/must not be empty/i);
 		expect(fetch).not.toHaveBeenCalled();
 	});
 
-	it.each(['[1, 2]', 'null', '"text"', '42'])('rejects non-object JSON %s', async (text) => {
-		const { fetch } = setup();
+	it('saves edited fields with PATCH and shows the returned config', async () => {
+		const { calls } = setup(() => ({ config: { url: 'https://example.com/other.xml' } }));
 
-		await saveConfig(text);
-
-		expect(await screen.findByRole('alert')).toHaveTextContent(/must be a json object/i);
-		expect(fetch).not.toHaveBeenCalled();
-	});
-
-	it('saves a valid config object with PATCH and shows the returned config', async () => {
-		const { calls } = setup(() => ({ config: { limit: 5, normalized: true } }));
-
-		await saveConfig('{"limit": 5}');
+		await fireEvent.input(screen.getByLabelText(/feed url/i), {
+			target: { value: 'https://example.com/other.xml' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /save/i }));
 
 		await waitFor(() => expect(calls).toHaveLength(1));
 		expect(calls[0]).toEqual({
 			method: 'PATCH',
-			path: '/api/connectors/hackernews',
-			body: { config: { limit: 5 } }
+			path: '/api/connectors/custom_rss',
+			body: { config: { url: 'https://example.com/other.xml' } }
 		});
 		await waitFor(() =>
-			expect(screen.getByRole('textbox')).toHaveValue(
-				JSON.stringify({ limit: 5, normalized: true }, null, 2)
-			)
+			expect(screen.getByLabelText(/feed url/i)).toHaveValue('https://example.com/other.xml')
 		);
 		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('shows the server validation error', async () => {
+		const backend = fakeFetch(() => json({ error: 'Feed URL must be a valid URL' }, 400));
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		render(ConnectorCard, { connector, api });
+
+		await fireEvent.input(screen.getByLabelText(/feed url/i), {
+			target: { value: 'not a url' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+		expect(await screen.findByRole('alert')).toHaveTextContent('Feed URL must be a valid URL');
 	});
 
 	it('saves the enabled toggle immediately', async () => {
@@ -90,7 +112,7 @@ describe('ConnectorCard', () => {
 		await waitFor(() => expect(calls).toHaveLength(1));
 		expect(calls[0]).toEqual({
 			method: 'PATCH',
-			path: '/api/connectors/hackernews',
+			path: '/api/connectors/custom_rss',
 			body: { enabled: true }
 		});
 		await waitFor(() => expect(checkbox).toBeChecked());

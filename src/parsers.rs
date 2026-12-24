@@ -27,6 +27,32 @@ fn epoch_to_rfc3339(ts: i64) -> Option<String> {
     chrono::DateTime::from_timestamp(ts, 0).map(|d| d.to_rfc3339())
 }
 
+/// Parses a source date string to epoch seconds. Sources send RFC 3339
+/// (Atom, most JSON APIs), RFC 2822 (RSS pubDate), plain dates (OpenAlex),
+/// and occasionally a bare epoch. Anything else is `None`, never a guess.
+pub fn parse_published_at(text: &str) -> Option<i64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(text) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(text) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(date) = chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        return date.and_hms_opt(0, 0, 0).map(|dt| dt.and_utc().timestamp());
+    }
+    if let Ok(dt) = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S") {
+        return Some(dt.and_utc().timestamp());
+    }
+    // Bare epoch seconds, bounded to a plausible publication window.
+    text.parse::<i64>()
+        .ok()
+        .filter(|ts| (0..=4_102_444_800).contains(ts))
+}
+
 fn named_entity(name: &str) -> Option<&'static str> {
     Some(match name {
         "amp" => "&",
@@ -663,4 +689,39 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod published_at_tests {
+    use super::parse_published_at;
+
+    #[test]
+    fn parses_source_date_formats() {
+        // 2026-12-01T10:00:00Z
+        assert_eq!(
+            parse_published_at("2026-12-01T10:00:00Z"),
+            Some(1_796_119_200)
+        );
+        assert_eq!(
+            parse_published_at("2026-12-01T12:00:00+02:00"),
+            Some(1_796_119_200)
+        );
+        assert_eq!(
+            parse_published_at("Tue, 01 Dec 2026 10:00:00 GMT"),
+            Some(1_796_119_200)
+        );
+        assert_eq!(parse_published_at("2026-12-01"), Some(1_796_083_200));
+        assert_eq!(
+            parse_published_at("2026-12-01 10:00:00"),
+            Some(1_796_119_200)
+        );
+        assert_eq!(parse_published_at("1796119200"), Some(1_796_119_200));
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        for text in ["", "  ", "yesterday", "2026-13-40", "-5", "99999999999999"] {
+            assert_eq!(parse_published_at(text), None, "{text:?}");
+        }
+    }
 }

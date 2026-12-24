@@ -1,5 +1,5 @@
-use feed_aggregator::parsers::*;
 use serde_json::json;
+use slimfeed::parsers::*;
 
 #[test]
 fn parse_hn_algolia() {
@@ -289,9 +289,9 @@ async fn discourse_links_use_configured_instance() {
     let instance = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
-    let all = feed_aggregator::connectors::all();
+    let all = slimfeed::connectors::all();
     let def = all.iter().find(|c| c.id == "discourse").unwrap();
-    let items = feed_aggregator::connectors::fetch_one(
+    let items = slimfeed::connectors::fetch_one(
         &reqwest::Client::new(),
         def,
         &json!({ "instance": instance }),
@@ -374,10 +374,10 @@ fn feed_xml_continues_past_errors_and_terminates_on_truncation() {
 
 #[tokio::test]
 async fn reddit_subreddit_cannot_traverse_paths() {
-    let all = feed_aggregator::connectors::all();
+    let all = slimfeed::connectors::all();
     let def = all.iter().find(|c| c.id == "reddit").unwrap();
     for sub in ["../../x", "rust/../x", "a?b", "a b"] {
-        let res = feed_aggregator::connectors::fetch_one(
+        let res = slimfeed::connectors::fetch_one(
             &reqwest::Client::new(),
             def,
             &json!({ "subreddit": sub }),
@@ -394,7 +394,7 @@ async fn reddit_subreddit_cannot_traverse_paths() {
 
 #[test]
 fn registry_has_18_plus_connectors_and_unique_ids() {
-    let all = feed_aggregator::connectors::all();
+    let all = slimfeed::connectors::all();
     assert!(all.len() >= 18, "got {}", all.len());
     let mut ids: Vec<_> = all.iter().map(|c| c.id).collect();
     ids.sort();
@@ -533,7 +533,7 @@ fn wikipedia_description_is_edit_comment() {
         Some("fix typo")
     );
 
-    let all = feed_aggregator::connectors::all();
+    let all = slimfeed::connectors::all();
     let def = all.iter().find(|c| c.id == "wikipedia").unwrap();
     let url = def.engine.url(&json!({}), 10).unwrap();
     assert!(url.contains("rcprop=") && url.contains("comment"), "{url}");

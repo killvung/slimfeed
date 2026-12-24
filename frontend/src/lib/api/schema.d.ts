@@ -139,11 +139,24 @@ export interface components {
         Connector: {
             category: string;
             config: Record<string, unknown>;
+            config_fields: components["schemas"]["ConnectorConfigField"][];
             connector_id: string;
             description: string;
             enabled: boolean;
             engine: string;
             name: string;
+        };
+        /**
+         * @description One user-editable connector setting, as declared by the connector.
+         *     The settings form is rendered from these; patches are validated against them.
+         */
+        ConnectorConfigField: {
+            help: string;
+            key: string;
+            /** @description One of `text`, `url`, `query`, `subreddit`. */
+            kind: string;
+            label: string;
+            placeholder: string;
         };
         ConnectorFetch: {
             connector_id: string;
@@ -169,7 +182,23 @@ export interface components {
             /** @description Short summary from the source; `null` when it provides none. */
             description: string | null;
             external_id: string;
-            published_at: string | null;
+            /**
+             * Format: int64
+             * @description When this item was last fetched, as epoch seconds.
+             */
+            fetched_at: number;
+            /**
+             * Format: int64
+             * @description Publication time as epoch seconds; `null` when the source gives no
+             *     parseable date.
+             */
+            published_at: number | null;
+            /**
+             * Format: int64
+             * @description Source-native score (points, stars, favourites); `null` when the
+             *     source has none. Scores are not comparable across sources.
+             */
+            score: number | null;
             source_id: string;
             title: string;
             /** @description Only set for `http(s)` URLs. */

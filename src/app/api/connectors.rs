@@ -4,7 +4,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, State};
 use axum::Json;
 
-use super::dto::{Connector, ConnectorPatch, ErrorBody};
+use super::dto::{Connector, ConnectorConfigField, ConnectorPatch, ErrorBody};
 use crate::app::session::ApiUser;
 use crate::app::AppState;
 use crate::connectors::{self, ConnectorDef};
@@ -32,6 +32,11 @@ fn connector(def: &ConnectorDef, uc: UserConnector) -> Connector {
         description: def.description.to_string(),
         enabled: uc.enabled,
         config: uc.config,
+        config_fields: def
+            .config_fields
+            .iter()
+            .map(ConnectorConfigField::from)
+            .collect(),
     }
 }
 
@@ -66,12 +71,13 @@ pub(super) async fn update(
     Path(id): Path<String>,
     patch: Result<Json<ConnectorPatch>, JsonRejection>,
 ) -> Result<Json<Connector>, ApiError> {
-    if !connectors::all().iter().any(|d| d.id == id) {
+    let defs = connectors::all();
+    let Some(def) = defs.iter().find(|d| d.id == id) else {
         return Err(ApiError::NotFound);
-    }
+    };
     let Json(patch) = patch?;
-    if patch.config.as_ref().is_some_and(|c| !c.is_object()) {
-        return Err(ApiError::BadRequest("config must be a JSON object".into()));
+    if let Some(config) = &patch.config {
+        connectors::validate_config(def, config).map_err(ApiError::BadRequest)?;
     }
     connectors::seed_for_user(&st.db, uid)?;
     if let Some(enabled) = patch.enabled {

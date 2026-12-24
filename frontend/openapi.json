@@ -1,8 +1,11 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "feed-aggregator",
-    "description": "Personal feed aggregator API",
+    "title": "slimfeed",
+    "description": "Personal slimfeed API",
+    "license": {
+      "name": "MIT"
+    },
     "version": "0.1.0"
   },
   "paths": {
@@ -328,7 +331,8 @@
           "engine",
           "description",
           "enabled",
-          "config"
+          "config",
+          "config_fields"
         ],
         "properties": {
           "category": {
@@ -336,6 +340,12 @@
           },
           "config": {
             "type": "object"
+          },
+          "config_fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConnectorConfigField"
+            }
           },
           "connector_id": {
             "type": "string"
@@ -350,6 +360,35 @@
             "type": "string"
           },
           "name": {
+            "type": "string"
+          }
+        }
+      },
+      "ConnectorConfigField": {
+        "type": "object",
+        "description": "One user-editable connector setting, as declared by the connector.\nThe settings form is rendered from these; patches are validated against them.",
+        "required": [
+          "key",
+          "label",
+          "kind",
+          "placeholder",
+          "help"
+        ],
+        "properties": {
+          "help": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "description": "One of `text`, `url`, `query`, `subreddit`."
+          },
+          "label": {
+            "type": "string"
+          },
+          "placeholder": {
             "type": "string"
           }
         }
@@ -435,7 +474,9 @@
           "author",
           "body",
           "description",
-          "published_at"
+          "published_at",
+          "fetched_at",
+          "score"
         ],
         "properties": {
           "author": {
@@ -460,11 +501,26 @@
           "external_id": {
             "type": "string"
           },
+          "fetched_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When this item was last fetched, as epoch seconds."
+          },
           "published_at": {
             "type": [
-              "string",
+              "integer",
               "null"
-            ]
+            ],
+            "format": "int64",
+            "description": "Publication time as epoch seconds; `null` when the source gives no\nparseable date."
+          },
+          "score": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Source-native score (points, stars, favourites); `null` when the\nsource has none. Scores are not comparable across sources."
           },
           "source_id": {
             "type": "string"

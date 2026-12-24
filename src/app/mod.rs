@@ -6,6 +6,10 @@ mod web;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::extract::Request;
+use axum::http::header::{HeaderName, HeaderValue};
+use axum::middleware::Next;
+use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
 use tower_http::trace::TraceLayer;
@@ -13,11 +17,18 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::db::Db;
 
+/// Argon2 uses about 19MB per hash. One at a time keeps login inside the
+/// 32MB per-app budget; extra logins queue instead of allocating.
+pub const MAX_CONCURRENT_PASSWORD_HASHES: usize = 1;
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Db>,
     pub client: reqwest::Client,
     pub cookie_secure: bool,
+    /// Permit held for the whole password hash or verify. See
+    /// [`MAX_CONCURRENT_PASSWORD_HASHES`].
+    pub password_hash_permits: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -43,7 +54,7 @@ impl AppState {
         cookie_secure: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut builder = reqwest::Client::builder()
-            .user_agent("feed-aggregator/0.1 (local personal aggregator; axum)")
+            .user_agent("slimfeed/0.1 (local personal feed reader; axum)")
             .timeout(Duration::from_secs(20))
             .gzip(true);
         if !allow_private {
@@ -53,6 +64,9 @@ impl AppState {
             db: Arc::new(Db::open(db_path)?),
             client: builder.build()?,
             cookie_secure,
+            password_hash_permits: Arc::new(tokio::sync::Semaphore::new(
+                MAX_CONCURRENT_PASSWORD_HASHES,
+            )),
         })
     }
 }
@@ -64,10 +78,37 @@ pub fn router(state: AppState) -> Router {
         .fallback(web::spa)
         .layer(axum::middleware::from_fn(session::csrf_guard))
         .layer(TraceLayer::new_for_http())
+        .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
 }
 
 /// The OpenAPI document for the `/api` routes.
 pub fn openapi() -> utoipa::openapi::OpenApi {
     api::router().into_openapi()
+}
+
+/// Baseline response headers on every route, API and SPA alike.
+/// `script-src` keeps `'unsafe-inline'` because the SvelteKit bootstrap is an
+/// inline script; everything else is same-origin.
+async fn security_headers(req: Request, next: Next) -> Response {
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    for (name, value) in [
+        (
+            "content-security-policy",
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+             style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; \
+             connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; \
+             form-action 'self'",
+        ),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        ("referrer-policy", "same-origin"),
+    ] {
+        headers.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
+    res
 }

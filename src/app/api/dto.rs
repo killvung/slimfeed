@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::{IntoParams, ToSchema};
 
+use crate::connectors::ConfigField;
 use crate::db::ItemRow;
 use crate::fetcher::FetchReport;
 
@@ -24,6 +25,30 @@ pub struct Me {
     pub username: String,
 }
 
+/// One user-editable connector setting, as declared by the connector.
+/// The settings form is rendered from these; patches are validated against them.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ConnectorConfigField {
+    pub key: String,
+    pub label: String,
+    /// One of `text`, `url`, `query`, `subreddit`.
+    pub kind: String,
+    pub placeholder: String,
+    pub help: String,
+}
+
+impl From<&ConfigField> for ConnectorConfigField {
+    fn from(f: &ConfigField) -> Self {
+        Self {
+            key: f.key.to_string(),
+            label: f.label.to_string(),
+            kind: f.kind.as_str().to_string(),
+            placeholder: f.placeholder.to_string(),
+            help: f.help.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct Connector {
     pub connector_id: String,
@@ -34,6 +59,7 @@ pub struct Connector {
     pub enabled: bool,
     #[schema(value_type = Object)]
     pub config: Value,
+    pub config_fields: Vec<ConnectorConfigField>,
 }
 
 /// Fields left out are unchanged.
@@ -59,8 +85,16 @@ pub struct FeedItem {
     /// Short summary from the source; `null` when it provides none.
     #[schema(required = true)]
     pub description: Option<String>,
+    /// Publication time as epoch seconds; `null` when the source gives no
+    /// parseable date.
     #[schema(required = true)]
-    pub published_at: Option<String>,
+    pub published_at: Option<i64>,
+    /// When this item was last fetched, as epoch seconds.
+    pub fetched_at: i64,
+    /// Source-native score (points, stars, favourites); `null` when the
+    /// source has none. Scores are not comparable across sources.
+    #[schema(required = true)]
+    pub score: Option<i64>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -105,6 +139,8 @@ impl From<ItemRow> for FeedItem {
             body: i.body,
             description: i.description,
             published_at: i.published_at,
+            fetched_at: i.fetched_at,
+            score: i.score,
         }
     }
 }

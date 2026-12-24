@@ -1,4 +1,4 @@
-# feed-aggregator
+# slimfeed
 
 A small self-hosted feed reader. It pulls posts from Hacker News, Lemmy, RSS and other public sources into one page.
 
@@ -33,7 +33,7 @@ bun install
 bun run build
 cd ..
 cargo build --release
-./target/release/feed-aggregator
+./target/release/slimfeed
 ```
 
 Open http://127.0.0.1:3000, register an account, and click "Fetch now".
@@ -64,6 +64,12 @@ Open http://localhost:5173. The dev server forwards `/api` and `/healthz` to the
 
 To format the code, run `cargo fmt` for the backend and `bun run format` in `frontend/` for the frontend. `bun run lint` checks the frontend formatting without changing files.
 
+One command runs everything CI runs: formatting check, Clippy with warnings as errors, backend tests, and the frontend lint, type check, and unit tests.
+
+```bash
+make check
+```
+
 ## Configuration
 
 Set these environment variables before starting the server.
@@ -75,12 +81,12 @@ Set these environment variables before starting the server.
 | `PORT` | `3000` | Port to listen on. |
 | `ALLOW_PRIVATE_FETCH` | off | Set to `1` to let sources fetch from localhost or private IPs. Only use this on a trusted setup. |
 | `COOKIE_SECURE` | off | Set to `1` when serving over HTTPS. Leave it off for plain http on localhost. |
-| `RUST_LOG` | `feed_aggregator=info,tower_http=debug` | Log level. |
+| `RUST_LOG` | `slimfeed=info,tower_http=debug` | Log level. |
 
 Example:
 
 ```bash
-PORT=8080 DB_PATH=data.db ./target/release/feed-aggregator
+PORT=8080 DB_PATH=data.db ./target/release/slimfeed
 ```
 
 ## Running on small machines
@@ -98,7 +104,7 @@ These numbers come from one quick run of the release build on a Mac (Apple Silic
 | Memory after one register or login | about 31 MB |
 | Memory after 8 logins at the same time | about 166 MB |
 
-Password hashing (argon2) uses about 19 MB per login while it runs. That is the main thing that makes memory grow. Normal use fits easily in 750 MB. The only real risk is many logins at the same moment.
+Password hashing (argon2) uses about 19 MB per login while it runs. That is the main thing that makes memory grow, so hashes run one at a time: extra logins queue instead of allocating. Fetching is bounded too, at 4 connectors at once and a 2 MB cap per response body.
 
 The frontend's `node_modules` folder is about 180 MB on disk, but it is only needed to build the UI. Nothing from it runs on the server.
 
@@ -107,32 +113,32 @@ The frontend's `node_modules` folder is about 180 MB on disk, but it is only nee
 Compiling Rust and running `bun install` can use more than 750 MB. Build on a bigger machine or in CI with the same OS and CPU type, then copy the one file:
 
 ```bash
-scp target/release/feed-aggregator server:
+scp target/release/slimfeed server:
 ```
 
 Then on the server:
 
 ```bash
-HOST=0.0.0.0 DB_PATH=/var/lib/feed-aggregator/feeds.db ./feed-aggregator
+HOST=0.0.0.0 DB_PATH=/var/lib/slimfeed/feeds.db ./slimfeed
 ```
 
 ### Run it with systemd
 
-Copy the binary to `/usr/local/bin/feed-aggregator` and save this as `/etc/systemd/system/feed-aggregator.service`:
+Copy the binary to `/usr/local/bin/slimfeed` and save this as `/etc/systemd/system/slimfeed.service`:
 
 ```ini
 [Unit]
-Description=feed-aggregator
+Description=slimfeed
 Wants=network-online.target
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/feed-aggregator
+ExecStart=/usr/local/bin/slimfeed
 Environment=HOST=0.0.0.0
-Environment=DB_PATH=/var/lib/feed-aggregator/feeds.db
+Environment=DB_PATH=/var/lib/slimfeed/feeds.db
 Environment=RUST_LOG=warn
 DynamicUser=yes
-StateDirectory=feed-aggregator
+StateDirectory=slimfeed
 MemoryMax=256M
 Restart=on-failure
 
@@ -144,10 +150,10 @@ Start it:
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now feed-aggregator
+sudo systemctl enable --now slimfeed
 ```
 
-`StateDirectory` creates `/var/lib/feed-aggregator` for the database. `MemoryMax=256M` is an example cap. Raise it if many people log in at once.
+`StateDirectory` creates `/var/lib/slimfeed` for the database. `MemoryMax=256M` is an example cap. Raise it if many people log in at once.
 
 Tips:
 
@@ -184,7 +190,9 @@ Hacker News, Lemmy (lemmy.world) and BBC News are turned on for new users. Turn 
 
 Each fetch gets up to 20 items per connector. A connector that takes longer than 20 seconds is skipped for that run. Reddit often blocks requests without login and returns 403.
 
-To add a connector, add an entry in `src/connectors/registry.rs`. If it needs a new API format, add an `Engine` in `src/connectors/mod.rs` and a parser in `src/parsers.rs`.
+Connector settings are declared as typed fields in the registry. The dashboard renders a form from those fields, and the API rejects unknown keys and malformed values, so a typo cannot silently fall back to a default.
+
+To add a connector, add an entry in `src/connectors/registry.rs`, declaring any settings with `.fields(...)`. If it needs a new API format, add an `Engine` in `src/connectors/mod.rs` and a parser in `src/parsers.rs`.
 
 ## API
 
@@ -198,7 +206,7 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | GET | `/api/me` | Current user |
 | GET | `/api/connectors` | Your connectors and settings |
 | PATCH | `/api/connectors/{id}` | Body: `{"enabled": true, "config": {...}}`. Both fields optional. |
-| GET | `/api/feed?limit=50` | Newest items first. Max limit is 500. |
+| GET | `/api/feed?limit=50` | Newest items first by publication time. Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
 | POST | `/api/fetch` | Fetch all enabled connectors now |
 | GET | `/api/status` | Item, user and connector counts |
 | GET | `/healthz` | Returns `ok` |
@@ -293,3 +301,7 @@ migrations/        database schema
 frontend/          SvelteKit web UI
 tests/             backend integration tests
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
