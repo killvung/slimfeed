@@ -17,7 +17,7 @@
 <svelte:head>
 	<link rel="icon" href={favicon} />
 	<link rel="manifest" href="/manifest.webmanifest" />
-	<meta name="theme-color" content="#111111" />
+	<meta name="theme-color" content="#fff8f0" />
 	<title>slimfeed</title>
 </svelte:head>
 
