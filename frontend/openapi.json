@@ -523,7 +523,11 @@
           "enabled",
           "config",
           "config_fields",
-          "instance_of"
+          "instance_of",
+          "last_fetch_at",
+          "last_success_at",
+          "last_error",
+          "consecutive_failures"
         ],
         "properties": {
           "category": {
@@ -541,6 +545,10 @@
           "connector_id": {
             "type": "string"
           },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int64"
+          },
           "description": {
             "type": "string"
           },
@@ -556,6 +564,29 @@
               "null"
             ],
             "description": "Registry connector this is a user-defined instance of; `null` for\nbuilt-in connectors."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last fetch failed; `null` after a success."
+          },
+          "last_fetch_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last fetch attempt, epoch seconds."
+          },
+          "last_success_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last successful fetch (including 304), epoch seconds."
           },
           "name": {
             "type": "string"

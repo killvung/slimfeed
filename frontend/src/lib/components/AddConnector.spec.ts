@@ -16,6 +16,10 @@ const rss: Connector = {
 	enabled: false,
 	config: { url: 'https://example.com/feed.xml' },
 	instance_of: null,
+	last_fetch_at: null,
+	last_success_at: null,
+	last_error: null,
+	consecutive_failures: 0,
 	config_fields: [
 		{ key: 'url', label: 'Feed URL', kind: 'url', placeholder: 'https://…', help: '' }
 	]

@@ -51,6 +51,10 @@ fn connector(def: &ConnectorDef, uc: &UserConnector) -> Connector {
             .map(ConnectorConfigField::from)
             .collect(),
         instance_of: uc.instance_of.clone(),
+        last_fetch_at: uc.last_fetch_at,
+        last_success_at: uc.last_success_at,
+        last_error: uc.last_error.clone(),
+        consecutive_failures: uc.consecutive_failures,
     }
 }
 

@@ -3,8 +3,8 @@ mod registry;
 use serde_json::Value;
 
 use crate::db::{Db, DbResult, UserConnector};
-use crate::net::get_text;
 pub use crate::net::FetchError;
+use crate::net::{get_text, get_text_conditional, ConditionalText};
 use crate::parsers::*;
 
 pub use registry::all;
@@ -348,6 +348,43 @@ pub async fn fetch_one(
     let url = def.engine.url(cfg, limit)?;
     let body = get_text(client, &url).await?;
     def.engine.parse(&body, cfg, limit)
+}
+
+/// One connector fetch with its conditional-request validators.
+pub struct Fetched {
+    pub items: Vec<ItemDraft>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub not_modified: bool,
+}
+
+pub async fn fetch_one_conditional(
+    client: &reqwest::Client,
+    def: &ConnectorDef,
+    cfg: &Value,
+    limit: usize,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<Fetched, FetchError> {
+    let url = def.engine.url(cfg, limit)?;
+    match get_text_conditional(client, &url, etag, last_modified).await? {
+        ConditionalText::NotModified => Ok(Fetched {
+            items: Vec::new(),
+            etag: etag.map(str::to_string),
+            last_modified: last_modified.map(str::to_string),
+            not_modified: true,
+        }),
+        ConditionalText::Body {
+            text,
+            etag,
+            last_modified,
+        } => Ok(Fetched {
+            items: def.engine.parse(&text, cfg, limit)?,
+            etag,
+            last_modified,
+            not_modified: false,
+        }),
+    }
 }
 
 fn cfg_str(cfg: &Value, key: &str, def: &str) -> String {

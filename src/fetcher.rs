@@ -40,8 +40,9 @@ impl FetchReport {
     }
 }
 
-/// Fetches every enabled connector for the user concurrently, stores the items, and
-/// records the run.
+/// Fetches every enabled connector for the user concurrently, stores the items,
+/// records per-connector health, and records the run. Conditional requests use
+/// the stored ETag/Last-Modified, so unchanged sources cost a 304.
 pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbResult<FetchReport> {
     let defs = connectors::all();
     let futs = connectors::for_user(db, user_id)?
@@ -52,7 +53,14 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
             Some(async move {
                 let fetched = tokio::time::timeout(
                     FETCH_TIMEOUT,
-                    connectors::fetch_one(client, def, &uc.config, ITEMS_PER_CONNECTOR),
+                    connectors::fetch_one_conditional(
+                        client,
+                        def,
+                        &uc.config,
+                        ITEMS_PER_CONNECTOR,
+                        uc.etag.as_deref(),
+                        uc.last_modified.as_deref(),
+                    ),
                 )
                 .await
                 .unwrap_or(Err(FetchError::Timeout));
@@ -65,30 +73,64 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
         .collect()
         .await;
 
-    let outcomes: Vec<_> = results
-        .into_iter()
-        .map(|(id, fetched)| {
-            let result = match fetched.map(|items| db.upsert_items(user_id, &id, &items)) {
-                Ok(Ok(n)) => Ok(n),
-                Ok(Err(e)) => {
-                    tracing::error!(connector = %id, error = %e, "storing items failed");
-                    Err(e.to_string())
+    let mut outcomes = Vec::new();
+    for (id, fetched) in results {
+        let result = match fetched {
+            Ok(f) => {
+                let stored = if f.not_modified {
+                    Ok(0)
+                } else {
+                    db.upsert_items(user_id, &id, &f.items)
+                };
+                match stored {
+                    Ok(n) => {
+                        let validators = if f.not_modified {
+                            None
+                        } else {
+                            Some((&f.etag, &f.last_modified))
+                        };
+                        if let Err(e) = db.record_connector_fetch(user_id, &id, None, validators) {
+                            tracing::error!(connector = %id, error = %e, "recording health failed");
+                        }
+                        Ok(n)
+                    }
+                    Err(e) => {
+                        tracing::error!(connector = %id, error = %e, "storing items failed");
+                        Err(e.to_string())
+                    }
                 }
-                Err(e) => {
-                    tracing::warn!(connector = %id, error = %e, "fetch failed");
-                    Err(e.to_string())
-                }
-            };
-            ConnectorOutcome {
-                connector_id: id,
-                result,
             }
-        })
-        .collect();
+            Err(e) => {
+                tracing::warn!(connector = %id, error = %e, "fetch failed");
+                let msg = e.to_string();
+                if let Err(db_err) = db.record_connector_fetch(user_id, &id, Some(&msg), None) {
+                    tracing::error!(connector = %id, error = %db_err, "recording health failed");
+                }
+                Err(msg)
+            }
+        };
+        outcomes.push(ConnectorOutcome {
+            connector_id: id,
+            result,
+        });
+    }
     tracing::info!(user_id, connectors = outcomes.len(), "fetch run finished");
     let report = FetchReport { outcomes };
     db.record_fetch(user_id, &report.summary())?;
     Ok(report)
+}
+
+/// One scheduled pass over every user. Sequential per user; the per-user
+/// fetch already caps upstream concurrency.
+pub async fn fetch_all_users(db: &Db, client: &reqwest::Client) -> DbResult<usize> {
+    let mut runs = 0;
+    for user_id in db.all_user_ids()? {
+        match fetch_all(db, client, user_id).await {
+            Ok(_) => runs += 1,
+            Err(e) => tracing::error!(user_id, error = %e, "scheduled fetch failed"),
+        }
+    }
+    Ok(runs)
 }
 
 #[cfg(test)]

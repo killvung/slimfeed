@@ -98,6 +98,18 @@
 	<strong>{current.name}</strong>
 	<span class="meta">[{current.category}] {current.engine}</span>
 	<p class="meta">{current.description}</p>
+	{#if current.last_error}
+		<p class="error">
+			last fetch failed: {current.last_error} ({current.consecutive_failures} in a row)
+		</p>
+	{:else if current.last_success_at !== null}
+		<p class="meta">
+			last fetched {new Date(current.last_success_at * 1000)
+				.toISOString()
+				.slice(0, 16)
+				.replace('T', ' ')} UTC
+		</p>
+	{/if}
 	<label>
 		<input type="checkbox" checked={current.enabled} disabled={busy} onchange={toggle} />
 		enabled

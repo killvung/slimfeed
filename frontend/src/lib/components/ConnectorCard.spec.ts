@@ -16,6 +16,10 @@ const connector: Connector = {
 	enabled: false,
 	config: { url: 'https://example.com/feed.xml' },
 	instance_of: null,
+	last_fetch_at: null,
+	last_success_at: null,
+	last_error: null,
+	consecutive_failures: 0,
 	config_fields: [
 		{
 			key: 'url',
@@ -162,5 +166,22 @@ describe('ConnectorCard instances', () => {
 	it('shows no delete button for built-in connectors', () => {
 		setup();
 		expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
+	});
+});
+
+describe('ConnectorCard health', () => {
+	it('shows the last error and failure count', () => {
+		const backend = fakeFetch(() => json(connector));
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		render(ConnectorCard, {
+			connector: {
+				...connector,
+				last_fetch_at: 1796119200,
+				last_error: 'HTTP 403',
+				consecutive_failures: 3
+			},
+			api
+		});
+		expect(screen.getByText(/last fetch failed: HTTP 403 \(3 in a row\)/)).toBeInTheDocument();
 	});
 });

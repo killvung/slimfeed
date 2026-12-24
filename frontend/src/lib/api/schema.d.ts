@@ -173,6 +173,8 @@ export interface components {
             config: Record<string, unknown>;
             config_fields: components["schemas"]["ConnectorConfigField"][];
             connector_id: string;
+            /** Format: int64 */
+            consecutive_failures: number;
             description: string;
             enabled: boolean;
             engine: string;
@@ -181,6 +183,18 @@ export interface components {
              *     built-in connectors.
              */
             instance_of: string | null;
+            /** @description Why the last fetch failed; `null` after a success. */
+            last_error: string | null;
+            /**
+             * Format: int64
+             * @description Last fetch attempt, epoch seconds.
+             */
+            last_fetch_at: number | null;
+            /**
+             * Format: int64
+             * @description Last successful fetch (including 304), epoch seconds.
+             */
+            last_success_at: number | null;
             name: string;
         };
         /**

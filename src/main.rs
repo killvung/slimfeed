@@ -13,6 +13,26 @@ async fn main() {
 
     let cfg = Config::from_env();
     let state = AppState::from_config(&cfg).expect("db init");
+    if cfg.fetch_interval_secs > 0 {
+        let db = state.db.clone();
+        let client = state.client.clone();
+        let period = std::time::Duration::from_secs(cfg.fetch_interval_secs);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(period);
+            tick.tick().await; // first tick is immediate; wait a full period
+            loop {
+                tick.tick().await;
+                match slimfeed::fetcher::fetch_all_users(&db, &client).await {
+                    Ok(runs) => tracing::info!(runs, "scheduled fetch finished"),
+                    Err(e) => tracing::error!(error = %e, "scheduled fetch failed"),
+                }
+            }
+        });
+        tracing::info!(
+            interval_secs = cfg.fetch_interval_secs,
+            "scheduled fetch enabled"
+        );
+    }
     let app = router(state);
     let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port))
         .await

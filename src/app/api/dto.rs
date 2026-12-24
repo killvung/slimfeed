@@ -64,6 +64,16 @@ pub struct Connector {
     /// built-in connectors.
     #[schema(required = true)]
     pub instance_of: Option<String>,
+    /// Last fetch attempt, epoch seconds.
+    #[schema(required = true)]
+    pub last_fetch_at: Option<i64>,
+    /// Last successful fetch (including 304), epoch seconds.
+    #[schema(required = true)]
+    pub last_success_at: Option<i64>,
+    /// Why the last fetch failed; `null` after a success.
+    #[schema(required = true)]
+    pub last_error: Option<String>,
+    pub consecutive_failures: i64,
 }
 
 /// Creates a user-defined instance of a registry connector.

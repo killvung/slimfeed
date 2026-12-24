@@ -784,3 +784,115 @@ async fn opml_import_rejects_garbage() {
     .await;
     assert_error(r, 400).await;
 }
+
+// Slice B3: conditional requests, fetch health, scheduled fetch.
+
+async fn serve_etag_feed() -> (String, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    let conditional_hits = Arc::new(AtomicU32::new(0));
+    let hits = conditional_hits.clone();
+    let app = axum::Router::new().route(
+        "/feed.xml",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let hits = hits.clone();
+            async move {
+                if headers
+                    .get("if-none-match")
+                    .is_some_and(|v| v == "\"v1\"")
+                {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    return axum::http::StatusCode::NOT_MODIFIED.into_response();
+                }
+                (
+                    [("etag", "\"v1\"")],
+                    "<rss><channel><item><title>Cached</title><link>https://c.example/1</link></item></channel></rss>",
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/feed.xml"), conditional_hits)
+}
+
+use axum::response::IntoResponse as _;
+
+async fn disable_all_except(c: &reqwest::Client, base: &str, s: &str, keep: &str) {
+    let v = get_json(c, base, s, "/api/connectors").await;
+    for conn in v.as_array().unwrap() {
+        let cid = conn["connector_id"].as_str().unwrap();
+        if cid != keep {
+            patch(c, base, s, cid, json!({ "enabled": false })).await;
+        }
+    }
+}
+
+async fn connector_by_id(c: &reqwest::Client, base: &str, s: &str, id: &str) -> Value {
+    get_json(c, base, s, "/api/connectors")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == id)
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn second_fetch_is_conditional_and_records_health() {
+    let base = spawn().await;
+    let c = client();
+    let (feed, conditional_hits) = serve_etag_feed().await;
+    let s = register(&c, &base, "pete").await;
+    let created = create_instance(&c, &base, &s, "Cached Blog", &feed).await;
+    let id = created["connector_id"].as_str().unwrap().to_string();
+    disable_all_except(&c, &base, &s, &id).await;
+
+    let first = fetch(&c, &base, &s).await;
+    assert_eq!(first["results"][0]["inserted"], 1);
+    let second = fetch(&c, &base, &s).await;
+    assert_eq!(second["results"][0]["inserted"], 0, "{second}");
+    assert_eq!(second["results"][0]["error"], Value::Null);
+    assert_eq!(
+        conditional_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "second fetch did not send If-None-Match"
+    );
+
+    let conn = connector_by_id(&c, &base, &s, &id).await;
+    assert!(conn["last_fetch_at"].as_i64().is_some(), "{conn}");
+    assert!(conn["last_success_at"].as_i64().is_some(), "{conn}");
+    assert_eq!(conn["last_error"], Value::Null);
+    assert_eq!(conn["consecutive_failures"], 0);
+}
+
+#[tokio::test]
+async fn failed_fetch_records_error_and_success_resets_it() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "quinn").await;
+    // Nothing listening on port 1.
+    let created = create_instance(&c, &base, &s, "Dead Blog", "http://127.0.0.1:1/feed.xml").await;
+    let id = created["connector_id"].as_str().unwrap().to_string();
+    disable_all_except(&c, &base, &s, &id).await;
+
+    fetch(&c, &base, &s).await;
+    let conn = connector_by_id(&c, &base, &s, &id).await;
+    assert_eq!(conn["consecutive_failures"], 1, "{conn}");
+    assert!(conn["last_error"].as_str().is_some(), "{conn}");
+    assert_eq!(conn["last_success_at"], Value::Null);
+
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Alive</title><link>https://a.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    patch(&c, &base, &s, &id, json!({ "config": { "url": feed } })).await;
+    fetch(&c, &base, &s).await;
+    let conn = connector_by_id(&c, &base, &s, &id).await;
+    assert_eq!(conn["consecutive_failures"], 0, "{conn}");
+    assert_eq!(conn["last_error"], Value::Null);
+    assert!(conn["last_success_at"].as_i64().is_some());
+}
