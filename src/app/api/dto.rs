@@ -249,8 +249,26 @@ pub struct FeedQuery {
     pub unread: Option<bool>,
     pub saved: Option<bool>,
     pub include_hidden: Option<bool>,
-    /// `new` (default) or `score`.
+    /// `new` (default), `score`, or `taste` (similar to saved/read).
     pub sort: Option<String>,
+    /// `semantic` ranks `q` by embedding similarity instead of substring.
+    pub mode: Option<String>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct ClustersQuery {
+    pub hours: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Cluster {
+    pub items: Vec<FeedItem>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Clusters {
+    pub clusters: Vec<Cluster>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

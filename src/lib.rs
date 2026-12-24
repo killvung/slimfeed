@@ -4,6 +4,7 @@ pub mod config;
 pub mod connectors;
 pub mod db;
 pub mod discover;
+pub mod embed;
 pub mod error;
 pub mod fetcher;
 pub mod net;

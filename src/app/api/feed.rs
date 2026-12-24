@@ -3,12 +3,12 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 
 use super::dto::{
-    ApiToken, Digest, DigestQuery, ErrorBody, FeedItem, FeedQuery, FeedXmlQuery, FetchResult,
-    ItemPatch, Rule, RuleCreate,
+    ApiToken, Cluster, Clusters, ClustersQuery, Digest, DigestQuery, ErrorBody, FeedItem,
+    FeedQuery, FeedXmlQuery, FetchResult, ItemPatch, Rule, RuleCreate,
 };
 use crate::app::session::ApiUser;
 use crate::app::AppState;
-use crate::db::FeedFilter;
+use crate::db::{FeedFilter, FeedSort};
 use crate::error::ApiError;
 use crate::fetcher;
 
@@ -29,12 +29,22 @@ pub(super) async fn feed(
     ApiUser(uid): ApiUser,
     Query(q): Query<FeedQuery>,
 ) -> Result<Json<Vec<FeedItem>>, ApiError> {
-    let sort_by_score = match q.sort.as_deref() {
-        None | Some("new") => false,
-        Some("score") => true,
+    let sort = match q.sort.as_deref() {
+        None | Some("new") => FeedSort::New,
+        Some("score") => FeedSort::Score,
+        Some("taste") => FeedSort::Taste,
         Some(other) => {
             return Err(ApiError::BadRequest(format!(
-                "unknown sort {other:?}; use new or score"
+                "unknown sort {other:?}; use new, score, or taste"
+            )))
+        }
+    };
+    let semantic = match q.mode.as_deref() {
+        None => false,
+        Some("semantic") => true,
+        Some(other) => {
+            return Err(ApiError::BadRequest(format!(
+                "unknown mode {other:?}; use semantic"
             )))
         }
     };
@@ -48,7 +58,8 @@ pub(super) async fn feed(
             unread_only: q.unread.unwrap_or(false),
             saved_only: q.saved.unwrap_or(false),
             include_hidden: q.include_hidden.unwrap_or(false),
-            sort_by_score,
+            sort,
+            semantic,
         },
     )?;
     Ok(Json(items.into_iter().map(FeedItem::from).collect()))
@@ -286,4 +297,65 @@ pub(super) async fn public_feed(
     };
     let items = st.db.feed_for_user(uid, 50)?;
     Ok(Json(items.into_iter().map(FeedItem::from).collect()))
+}
+
+/// Groups of near-duplicate stories by embedding similarity, beyond the
+/// exact-URL dedupe in the feed.
+#[utoipa::path(
+    get, path = "/api/clusters", tag = "feed",
+    params(ClustersQuery),
+    responses(
+        (status = 200, description = "Story clusters of size 2+", body = Clusters),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn clusters(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    Query(q): Query<ClustersQuery>,
+) -> Result<Json<Clusters>, ApiError> {
+    let hours = q.hours.unwrap_or(72).clamp(0, 24 * 30);
+    let since = chrono::Utc::now().timestamp() - hours * 3600;
+    let items = st.db.digest_items(uid, since, 200)?;
+    let vectors: Vec<_> = items
+        .iter()
+        .map(|i| {
+            crate::embed::embed(&format!(
+                "{} {}",
+                i.title,
+                i.description.as_deref().unwrap_or("")
+            ))
+        })
+        .collect();
+    let mut assigned = vec![false; items.len()];
+    let mut clusters = Vec::new();
+    for i in 0..items.len() {
+        if assigned[i] {
+            continue;
+        }
+        let mut group = vec![i];
+        assigned[i] = true;
+        for j in (i + 1)..items.len() {
+            if !assigned[j] && crate::embed::cosine(&vectors[i], &vectors[j]) >= 0.5 {
+                assigned[j] = true;
+                group.push(j);
+            }
+        }
+        if group.len() > 1 {
+            clusters.push(group);
+        }
+    }
+    let mut items: Vec<Option<crate::db::ItemRow>> = items.into_iter().map(Some).collect();
+    Ok(Json(Clusters {
+        clusters: clusters
+            .into_iter()
+            .map(|group| Cluster {
+                items: group
+                    .into_iter()
+                    .filter_map(|idx| items[idx].take())
+                    .map(FeedItem::from)
+                    .collect(),
+            })
+            .collect(),
+    }))
 }

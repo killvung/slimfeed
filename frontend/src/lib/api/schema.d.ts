@@ -52,6 +52,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/clusters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Groups of near-duplicate stories by embedding similarity, beyond the
+         *     exact-URL dedupe in the feed.
+         */
+        get: operations["clusters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/connectors": {
         parameters: {
             query?: never;
@@ -325,6 +345,12 @@ export interface components {
             /** @description Shown once; only its hash is stored. Rotating invalidates the old one. */
             token: string;
         };
+        Cluster: {
+            items: components["schemas"]["FeedItem"][];
+        };
+        Clusters: {
+            clusters: components["schemas"]["Cluster"][];
+        };
         Connector: {
             category: string;
             config: Record<string, unknown>;
@@ -582,6 +608,37 @@ export interface operations {
             };
             /** @description Username taken */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    clusters: {
+        parameters: {
+            query?: {
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Story clusters of size 2+ */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Clusters"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -990,8 +1047,10 @@ export interface operations {
                 unread?: boolean;
                 saved?: boolean;
                 include_hidden?: boolean;
-                /** @description `new` (default) or `score`. */
+                /** @description `new` (default), `score`, or `taste` (similar to saved/read). */
                 sort?: string;
+                /** @description `semantic` ranks `q` by embedding similarity instead of substring. */
+                mode?: string;
             };
             header?: never;
             path?: never;

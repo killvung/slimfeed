@@ -4,6 +4,7 @@
 	import { api, errorText } from '#lib/api/client.ts';
 	import type { Connector, FeedItem } from '#lib/api/types.ts';
 	import AddConnector from '#lib/components/AddConnector.svelte';
+	import ClustersPanel from '#lib/components/ClustersPanel.svelte';
 	import ConnectorCard from '#lib/components/ConnectorCard.svelte';
 	import FeedList from '#lib/components/FeedList.svelte';
 	import DigestPanel from '#lib/components/DigestPanel.svelte';
@@ -20,7 +21,8 @@
 	let query = $state('');
 	let unreadOnly = $state(false);
 	let savedOnly = $state(false);
-	let sort = $state<'new' | 'score'>('new');
+	let sort = $state<'new' | 'score' | 'taste'>('new');
+	let semantic = $state(false);
 	const PAGE = 50;
 
 	async function loadConnectors() {
@@ -38,7 +40,8 @@
 					q: query.trim() || undefined,
 					unread: unreadOnly || undefined,
 					saved: savedOnly || undefined,
-					sort
+					sort,
+					mode: semantic ? 'semantic' : undefined
 				}
 			}
 		});
@@ -73,6 +76,7 @@
 <TokenPanel />
 
 <DigestPanel />
+<ClustersPanel />
 
 <h2>Aggregated feed</h2>
 <FetchButton onfetched={() => loadFeed()} />
@@ -89,7 +93,11 @@
 		<select bind:value={sort} onchange={() => loadFeed()}>
 			<option value="new">newest</option>
 			<option value="score">score</option>
+			<option value="taste">for you</option>
 		</select>
+	</label>
+	<label>
+		<input type="checkbox" bind:checked={semantic} onchange={() => loadFeed()} /> semantic
 	</label>
 	<span class="meta">keys: j/k move, o open, r read, s save, h hide</span>
 </p>
