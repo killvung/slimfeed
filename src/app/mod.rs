@@ -29,29 +29,41 @@ pub struct AppState {
     /// Permit held for the whole password hash or verify. See
     /// [`MAX_CONCURRENT_PASSWORD_HASHES`].
     pub password_hash_permits: Arc<tokio::sync::Semaphore>,
+    pub retention_days: u64,
 }
 
 impl AppState {
     pub fn from_config(cfg: &Config) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::build(&cfg.db_path, cfg.allow_private_fetch, cfg.cookie_secure)
+        Self::build(
+            &cfg.db_path,
+            cfg.allow_private_fetch,
+            cfg.cookie_secure,
+            cfg.retention_days,
+        )
     }
 
     /// Uses `db_path` with the remaining settings from [`Config::from_env`].
     /// Outbound fetches are limited to public addresses unless `ALLOW_PRIVATE_FETCH=1`.
     pub fn new(db_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
         let cfg = Config::from_env();
-        Self::build(db_path, cfg.allow_private_fetch, cfg.cookie_secure)
+        Self::build(
+            db_path,
+            cfg.allow_private_fetch,
+            cfg.cookie_secure,
+            cfg.retention_days,
+        )
     }
 
     /// Lets connectors fetch loopback/private/link-local URLs. Only for trusted setups.
     pub fn new_allow_private(db_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::build(db_path, true, Config::from_env().cookie_secure)
+        Self::build(db_path, true, Config::from_env().cookie_secure, 90)
     }
 
     fn build(
         db_path: &str,
         allow_private: bool,
         cookie_secure: bool,
+        retention_days: u64,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut builder = reqwest::Client::builder()
             .user_agent("slimfeed/0.1 (local personal feed reader; axum)")
@@ -67,6 +79,7 @@ impl AppState {
             password_hash_permits: Arc::new(tokio::sync::Semaphore::new(
                 MAX_CONCURRENT_PASSWORD_HASHES,
             )),
+            retention_days,
         })
     }
 }

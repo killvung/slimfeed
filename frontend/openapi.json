@@ -541,11 +541,71 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Search title, body, description, and author.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "Only this connector/instance id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "unread",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "saved",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "include_hidden",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "description": "`new` (default) or `score`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Newest first, from enabled connectors only",
+            "description": "Newest first, from enabled connectors only; hidden excluded, cross-source duplicates collapsed",
             "content": {
               "application/json": {
                 "schema": {
@@ -553,6 +613,16 @@
                   "items": {
                     "$ref": "#/components/schemas/FeedItem"
                   }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown sort",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -600,6 +670,76 @@
         }
       }
     },
+    "/api/items/{source_id}/{external_id}": {
+      "patch": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "update_item",
+        "parameters": [
+          {
+            "name": "source_id",
+            "in": "path",
+            "description": "Connector or instance id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "external_id",
+            "in": "path",
+            "description": "Item id within the source",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ItemPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The updated item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedItem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/me": {
       "get": {
         "tags": [
@@ -618,6 +758,131 @@
           },
           "401": {
             "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "list_rules",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Rule"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "create_rule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RuleCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The created rule",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Rule"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid pattern or action",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rules/{id}": {
+      "delete": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "delete_rule",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Rule id",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Rule deleted"
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown rule",
             "content": {
               "application/json": {
                 "schema": {
@@ -901,9 +1166,21 @@
           "description",
           "published_at",
           "fetched_at",
-          "score"
+          "score",
+          "read_at",
+          "saved",
+          "hidden",
+          "discussion_url",
+          "also_in"
         ],
         "properties": {
+          "also_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Other sources carrying the same story (dedupe)."
+          },
           "author": {
             "type": [
               "string",
@@ -923,6 +1200,13 @@
             ],
             "description": "Short summary from the source; `null` when it provides none."
           },
+          "discussion_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Discussion page when it differs from `url`."
+          },
           "external_id": {
             "type": "string"
           },
@@ -931,6 +1215,9 @@
             "format": "int64",
             "description": "When this item was last fetched, as epoch seconds."
           },
+          "hidden": {
+            "type": "boolean"
+          },
           "published_at": {
             "type": [
               "integer",
@@ -938,6 +1225,16 @@
             ],
             "format": "int64",
             "description": "Publication time as epoch seconds; `null` when the source gives no\nparseable date."
+          },
+          "read_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "saved": {
+            "type": "boolean"
           },
           "score": {
             "type": [
@@ -978,6 +1275,30 @@
           "summary": {
             "type": "string",
             "description": "The same text stored in the fetch history, e.g. `hackernews:20 reddit:ERROR HTTP 403`."
+          }
+        }
+      },
+      "ItemPatch": {
+        "type": "object",
+        "description": "Fields left out are unchanged.",
+        "properties": {
+          "hidden": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "read": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "saved": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },
@@ -1056,6 +1377,42 @@
             "items": {
               "$ref": "#/components/schemas/PreviewItem"
             }
+          }
+        }
+      },
+      "Rule": {
+        "type": "object",
+        "required": [
+          "id",
+          "pattern",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "pattern": {
+            "type": "string"
+          }
+        }
+      },
+      "RuleCreate": {
+        "type": "object",
+        "required": [
+          "pattern",
+          "action"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "description": "Only `hide` for now."
+          },
+          "pattern": {
+            "type": "string"
           }
         }
       }

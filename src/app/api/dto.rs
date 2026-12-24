@@ -141,6 +141,30 @@ pub struct PreviewResult {
     pub items: Vec<PreviewItem>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RuleCreate {
+    pub pattern: String,
+    /// Only `hide` for now.
+    pub action: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rule {
+    pub id: i64,
+    pub pattern: String,
+    pub action: String,
+}
+
+impl From<crate::db::Rule> for Rule {
+    fn from(r: crate::db::Rule) -> Self {
+        Self {
+            id: r.id,
+            pattern: r.pattern,
+            action: r.action,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FeedItem {
     pub source_id: String,
@@ -166,6 +190,23 @@ pub struct FeedItem {
     /// source has none. Scores are not comparable across sources.
     #[schema(required = true)]
     pub score: Option<i64>,
+    #[schema(required = true)]
+    pub read_at: Option<i64>,
+    pub saved: bool,
+    pub hidden: bool,
+    /// Discussion page when it differs from `url`.
+    #[schema(required = true)]
+    pub discussion_url: Option<String>,
+    /// Other sources carrying the same story (dedupe).
+    pub also_in: Vec<String>,
+}
+
+/// Fields left out are unchanged.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub struct ItemPatch {
+    pub read: Option<bool>,
+    pub saved: Option<bool>,
+    pub hidden: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -173,6 +214,16 @@ pub struct FeedItem {
 pub struct FeedQuery {
     /// Defaults to 50, capped at 500.
     pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    /// Search title, body, description, and author.
+    pub q: Option<String>,
+    /// Only this connector/instance id.
+    pub source: Option<String>,
+    pub unread: Option<bool>,
+    pub saved: Option<bool>,
+    pub include_hidden: Option<bool>,
+    /// `new` (default) or `score`.
+    pub sort: Option<String>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -212,6 +263,11 @@ impl From<ItemRow> for FeedItem {
             published_at: i.published_at,
             fetched_at: i.fetched_at,
             score: i.score,
+            read_at: i.read_at,
+            saved: i.saved,
+            hidden: i.hidden,
+            discussion_url: i.discussion_url.filter(|u| is_web_url(u)),
+            also_in: i.also_in,
         }
     }
 }

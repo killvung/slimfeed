@@ -17,11 +17,13 @@ async fn main() {
         let db = state.db.clone();
         let client = state.client.clone();
         let period = std::time::Duration::from_secs(cfg.fetch_interval_secs);
+        let retention_days = cfg.retention_days;
         tokio::spawn(async move {
             let mut tick = tokio::time::interval(period);
             tick.tick().await; // first tick is immediate; wait a full period
             loop {
                 tick.tick().await;
+                slimfeed::fetcher::prune(&db, retention_days);
                 match slimfeed::fetcher::fetch_all_users(&db, &client).await {
                     Ok(runs) => tracing::info!(runs, "scheduled fetch finished"),
                     Err(e) => tracing::error!(error = %e, "scheduled fetch failed"),
