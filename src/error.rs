@@ -25,6 +25,8 @@ pub enum ApiError {
     Forbidden,
     NotFound,
     Conflict(String),
+    /// An upstream fetch the user asked for failed.
+    BadGateway(String),
     /// Logged; the client only sees "internal error".
     Internal(AppError),
 }
@@ -71,6 +73,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
             Self::Conflict(msg) => (StatusCode::CONFLICT, msg),
+            Self::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg),
             Self::Internal(e) => {
                 tracing::error!(error = %e, "api request failed");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into())

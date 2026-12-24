@@ -60,14 +60,85 @@ pub struct Connector {
     #[schema(value_type = Object)]
     pub config: Value,
     pub config_fields: Vec<ConnectorConfigField>,
+    /// Registry connector this is a user-defined instance of; `null` for
+    /// built-in connectors.
+    #[schema(required = true)]
+    pub instance_of: Option<String>,
+    /// Last fetch attempt, epoch seconds.
+    #[schema(required = true)]
+    pub last_fetch_at: Option<i64>,
+    /// Last successful fetch (including 304), epoch seconds.
+    #[schema(required = true)]
+    pub last_success_at: Option<i64>,
+    /// Why the last fetch failed; `null` after a success.
+    #[schema(required = true)]
+    pub last_error: Option<String>,
+    pub consecutive_failures: i64,
+}
+
+/// Creates a user-defined instance of a registry connector.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ConnectorCreate {
+    /// Registry connector to instance, e.g. `custom_rss`.
+    pub connector_id: String,
+    pub name: String,
+    #[schema(value_type = Object)]
+    pub config: Value,
 }
 
 /// Fields left out are unchanged.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct ConnectorPatch {
     pub enabled: Option<bool>,
+    /// Rename a user-defined instance.
+    pub name: Option<String>,
     #[schema(value_type = Option<Object>)]
     pub config: Option<Value>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct OpmlImport {
+    pub opml: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OpmlImportResult {
+    pub created: usize,
+    /// Already subscribed; left untouched.
+    pub skipped: usize,
+    /// Outlines whose URL was not a valid http(s) feed URL.
+    pub invalid: usize,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DiscoverRequest {
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FeedCandidate {
+    pub url: String,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    /// `rss` or `atom`.
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DiscoverResult {
+    pub candidates: Vec<FeedCandidate>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PreviewItem {
+    pub title: String,
+    #[schema(required = true)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PreviewResult {
+    pub items: Vec<PreviewItem>,
 }
 
 #[derive(Debug, Serialize, ToSchema)]

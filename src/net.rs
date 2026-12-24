@@ -26,9 +26,43 @@ pub enum FetchError {
 /// must not be buffered whole on a small machine.
 pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
+/// A conditional GET outcome. Validators come from the previous response's
+/// `ETag` / `Last-Modified` headers.
+pub enum ConditionalText {
+    NotModified,
+    Body {
+        text: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
 pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, FetchError> {
-    let mut resp = client.get(url).send().await.map_err(send_err)?;
+    match get_text_conditional(client, url, None, None).await? {
+        ConditionalText::Body { text, .. } => Ok(text),
+        // No validators were sent, so a 304 is a broken upstream.
+        ConditionalText::NotModified => Err(FetchError::Http { status: 304 }),
+    }
+}
+
+pub async fn get_text_conditional(
+    client: &reqwest::Client,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<ConditionalText, FetchError> {
+    let mut req = client.get(url);
+    if let Some(etag) = etag {
+        req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    if let Some(last_modified) = last_modified {
+        req = req.header(reqwest::header::IF_MODIFIED_SINCE, last_modified);
+    }
+    let mut resp = req.send().await.map_err(send_err)?;
     let status = resp.status();
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(ConditionalText::NotModified);
+    }
     if !status.is_success() {
         return Err(FetchError::Http {
             status: status.as_u16(),
@@ -51,7 +85,19 @@ pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, Fet
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    let header = |name: reqwest::header::HeaderName| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let etag = header(reqwest::header::ETAG);
+    let last_modified = header(reqwest::header::LAST_MODIFIED);
+    Ok(ConditionalText::Body {
+        text: String::from_utf8_lossy(&body).into_owned(),
+        etag,
+        last_modified,
+    })
 }
 
 fn send_err(e: reqwest::Error) -> FetchError {

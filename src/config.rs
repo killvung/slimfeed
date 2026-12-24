@@ -12,6 +12,9 @@ pub struct Config {
     pub allow_private_fetch: bool,
     /// `COOKIE_SECURE=1`. Opt-in only: browsers drop Secure cookies over plain-http localhost.
     pub cookie_secure: bool,
+    /// `FETCH_INTERVAL_SECS`: scheduled fetch period for all users.
+    /// Default 1800 (30 minutes); 0 disables scheduled fetching.
+    pub fetch_interval_secs: u64,
 }
 
 impl Config {
@@ -25,10 +28,28 @@ impl Config {
                 .unwrap_or(3000),
             allow_private_fetch: flag("ALLOW_PRIVATE_FETCH"),
             cookie_secure: flag("COOKIE_SECURE"),
+            fetch_interval_secs: parse_fetch_interval(env::var("FETCH_INTERVAL_SECS").ok()),
         }
     }
 }
 
 fn flag(name: &str) -> bool {
     env::var(name).is_ok_and(|v| v == "1")
+}
+
+fn parse_fetch_interval(value: Option<String>) -> u64 {
+    value.and_then(|v| v.trim().parse().ok()).unwrap_or(1800)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_interval_defaults_and_parses() {
+        assert_eq!(parse_fetch_interval(None), 1800);
+        assert_eq!(parse_fetch_interval(Some("0".into())), 0);
+        assert_eq!(parse_fetch_interval(Some(" 60 ".into())), 60);
+        assert_eq!(parse_fetch_interval(Some("soon".into())), 1800);
+    }
 }

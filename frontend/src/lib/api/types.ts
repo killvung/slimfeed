@@ -10,4 +10,6 @@ export type Credentials = Schemas['Credentials'];
 export type ErrorBody = Schemas['ErrorBody'];
 export type FeedItem = Schemas['FeedItem'];
 export type FetchResult = Schemas['FetchResult'];
+export type FeedCandidate = Schemas['FeedCandidate'];
+export type PreviewItem = Schemas['PreviewItem'];
 export type Me = Schemas['Me'];

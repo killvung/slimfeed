@@ -61,7 +61,39 @@ export interface paths {
         };
         get: operations["list"];
         put?: never;
+        post: operations["create"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connectors/export/opml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["export_opml"];
+        put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/connectors/import/opml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["import_opml"];
         delete?: never;
         options?: never;
         head?: never;
@@ -78,10 +110,42 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["delete"];
         options?: never;
         head?: never;
         patch: operations["update"];
+        trace?: never;
+    };
+    "/api/discover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["discover"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/discover/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["discover_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/feed": {
@@ -141,9 +205,28 @@ export interface components {
             config: Record<string, unknown>;
             config_fields: components["schemas"]["ConnectorConfigField"][];
             connector_id: string;
+            /** Format: int64 */
+            consecutive_failures: number;
             description: string;
             enabled: boolean;
             engine: string;
+            /**
+             * @description Registry connector this is a user-defined instance of; `null` for
+             *     built-in connectors.
+             */
+            instance_of: string | null;
+            /** @description Why the last fetch failed; `null` after a success. */
+            last_error: string | null;
+            /**
+             * Format: int64
+             * @description Last fetch attempt, epoch seconds.
+             */
+            last_fetch_at: number | null;
+            /**
+             * Format: int64
+             * @description Last successful fetch (including 304), epoch seconds.
+             */
+            last_success_at: number | null;
             name: string;
         };
         /**
@@ -158,6 +241,13 @@ export interface components {
             label: string;
             placeholder: string;
         };
+        /** @description Creates a user-defined instance of a registry connector. */
+        ConnectorCreate: {
+            config: Record<string, unknown>;
+            /** @description Registry connector to instance, e.g. `custom_rss`. */
+            connector_id: string;
+            name: string;
+        };
         ConnectorFetch: {
             connector_id: string;
             error: string | null;
@@ -168,13 +258,27 @@ export interface components {
         ConnectorPatch: {
             config?: Record<string, unknown> | null;
             enabled?: boolean | null;
+            /** @description Rename a user-defined instance. */
+            name?: string | null;
         };
         Credentials: {
             password: string;
             username: string;
         };
+        DiscoverRequest: {
+            url: string;
+        };
+        DiscoverResult: {
+            candidates: components["schemas"]["FeedCandidate"][];
+        };
         ErrorBody: {
             error: string;
+        };
+        FeedCandidate: {
+            /** @description `rss` or `atom`. */
+            kind: string;
+            title: string | null;
+            url: string;
         };
         FeedItem: {
             author: string | null;
@@ -211,6 +315,23 @@ export interface components {
         };
         Me: {
             username: string;
+        };
+        OpmlImport: {
+            opml: string;
+        };
+        OpmlImportResult: {
+            created: number;
+            /** @description Outlines whose URL was not a valid http(s) feed URL. */
+            invalid: number;
+            /** @description Already subscribed; left untouched. */
+            skipped: number;
+        };
+        PreviewItem: {
+            title: string;
+            url: string | null;
+        };
+        PreviewResult: {
+            items: components["schemas"]["PreviewItem"][];
         };
     };
     responses: never;
@@ -342,12 +463,182 @@ export interface operations {
             };
         };
     };
+    create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorCreate"];
+            };
+        };
+        responses: {
+            /** @description The created instance */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Connector"];
+                };
+            };
+            /** @description Invalid name or config */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown connector */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    export_opml: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OPML subscription list */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/x-opml": string;
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    import_opml: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpmlImport"];
+            };
+        };
+        responses: {
+            /** @description Import counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpmlImportResult"];
+                };
+            };
+            /** @description Not an OPML document */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Instance id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Instance deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Built-in connectors cannot be deleted */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown connector */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     update: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Connector id */
+                /** @description Connector or instance id */
                 id: string;
             };
             cookie?: never;
@@ -387,6 +678,108 @@ export interface operations {
             };
             /** @description Unknown connector */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description Feed candidates declared by the page (or the URL itself) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoverResult"];
+                };
+            };
+            /** @description Invalid URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Upstream fetch failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    discover_preview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiscoverRequest"];
+            };
+        };
+        responses: {
+            /** @description First items of the feed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PreviewResult"];
+                };
+            };
+            /** @description Invalid URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Upstream fetch failed */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -502,3 +502,481 @@ async fn connector_config_is_validated_against_declared_fields() {
     .await;
     assert_error(r, 400).await;
 }
+
+// Slice B1: user-defined connector instances.
+
+async fn post_json(
+    c: &reqwest::Client,
+    base: &str,
+    session: &str,
+    path: &str,
+    body: Value,
+) -> reqwest::Response {
+    c.post(format!("{base}{path}"))
+        .header("cookie", session)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn create_instance(
+    c: &reqwest::Client,
+    base: &str,
+    session: &str,
+    name: &str,
+    url: &str,
+) -> Value {
+    let r = post_json(
+        c,
+        base,
+        session,
+        "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": name, "config": { "url": url } }),
+    )
+    .await;
+    assert_eq!(r.status(), 201, "create instance {name}");
+    r.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn user_can_add_a_second_rss_instance_and_fetch_it() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Instance post</title><link>https://inst.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = register(&c, &base, "ivy").await;
+
+    let created = create_instance(&c, &base, &s, "My Blog", &feed).await;
+    assert_eq!(created["name"], "My Blog");
+    assert_eq!(created["instance_of"], "custom_rss");
+    assert_eq!(created["enabled"], true);
+    let id = created["connector_id"].as_str().unwrap().to_string();
+    assert_ne!(id, "custom_rss");
+
+    // Disable everything else so the fetch only hits the instance.
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["connector_id"] == id),
+        "instance missing from list: {v}"
+    );
+    for conn in v.as_array().unwrap() {
+        let cid = conn["connector_id"].as_str().unwrap();
+        if cid != id {
+            patch(&c, &base, &s, cid, json!({ "enabled": false })).await;
+        }
+    }
+    let result = fetch(&c, &base, &s).await;
+    assert_eq!(result["results"][0]["connector_id"], id);
+    assert_eq!(result["results"][0]["inserted"], 1);
+
+    let feed_items = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(feed_items[0]["title"], "Instance post");
+    assert_eq!(feed_items[0]["source_id"], id);
+}
+
+#[tokio::test]
+async fn instance_creation_is_validated() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "judy").await;
+
+    // Unknown base connector.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "nope", "name": "X", "config": {} }),
+    )
+    .await;
+    assert_error(r, 404).await;
+
+    // A connector without settings cannot be instanced.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "hackernews", "name": "HN2", "config": {} }),
+    )
+    .await;
+    assert_error(r, 400).await;
+
+    // Bad config and empty name.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": "X", "config": { "url": "not a url" } }),
+    )
+    .await;
+    assert_error(r, 400).await;
+    let r = post_json(
+        &c, &base, &s, "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": "  ", "config": { "url": "https://x.example/f.xml" } }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn instance_can_be_renamed_disabled_and_deleted() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Doomed</title><link>https://doomed.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = register(&c, &base, "karl").await;
+    let created = create_instance(&c, &base, &s, "Doomed Blog", &feed).await;
+    let id = created["connector_id"].as_str().unwrap().to_string();
+
+    let r = patch(&c, &base, &s, &id, json!({ "name": "Renamed Blog" })).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["name"], "Renamed Blog");
+
+    // Builtins cannot be deleted.
+    let r = c
+        .delete(format!("{base}/api/connectors/custom_rss"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 400).await;
+
+    // Another user cannot delete (or see) the instance.
+    let other = register(&c, &base, "lena").await;
+    let r = c
+        .delete(format!("{base}/api/connectors/{id}"))
+        .header("cookie", &other)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 404).await;
+
+    let r = c
+        .delete(format!("{base}/api/connectors/{id}"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    assert!(
+        !v.as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["connector_id"] == id),
+        "deleted instance still listed: {v}"
+    );
+}
+
+// Slice B2: OPML import/export.
+
+const OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>Subscriptions</title></head><body>
+<outline text="Tech">
+  <outline type="rss" text="Rust Blog" title="Rust Blog" xmlUrl="https://blog.rust-lang.org/feed.xml" htmlUrl="https://blog.rust-lang.org/"/>
+  <outline type="rss" text="Tom &amp; Jerry" xmlUrl="https://example.com/tom.xml?a=1&amp;b=2"/>
+</outline>
+<outline type="rss" text="Broken" xmlUrl="not a url"/>
+<outline text="No feed here"/>
+</body></opml>"#;
+
+#[tokio::test]
+async fn opml_import_creates_instances_and_skips_duplicates() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "mona").await;
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": OPML }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["created"], 2, "{v}");
+    assert_eq!(v["skipped"], 0, "{v}");
+    assert_eq!(v["invalid"], 1, "{v}");
+
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    let names: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["instance_of"] == "custom_rss")
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Rust Blog", "Tom & Jerry"]);
+
+    // Importing again creates nothing new.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": OPML }),
+    )
+    .await;
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["created"], 0, "{v}");
+    assert_eq!(v["skipped"], 2, "{v}");
+}
+
+#[tokio::test]
+async fn opml_export_lists_rss_sources_escaped() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "nina").await;
+    post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": OPML }),
+    )
+    .await;
+
+    let r = c
+        .get(format!("{base}/api/connectors/export/opml"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("opml"));
+    let body = r.text().await.unwrap();
+    assert!(
+        body.contains(r#"xmlUrl="https://blog.rust-lang.org/feed.xml""#),
+        "{body}"
+    );
+    assert!(body.contains("Tom &amp; Jerry"), "{body}");
+    assert!(body.contains("a=1&amp;b=2"), "{body}");
+}
+
+#[tokio::test]
+async fn opml_import_rejects_garbage() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "omar").await;
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": "this is not xml at all" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}
+
+// Slice B3: conditional requests, fetch health, scheduled fetch.
+
+async fn serve_etag_feed() -> (String, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+    let conditional_hits = Arc::new(AtomicU32::new(0));
+    let hits = conditional_hits.clone();
+    let app = axum::Router::new().route(
+        "/feed.xml",
+        axum::routing::get(move |headers: axum::http::HeaderMap| {
+            let hits = hits.clone();
+            async move {
+                if headers
+                    .get("if-none-match")
+                    .is_some_and(|v| v == "\"v1\"")
+                {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    return axum::http::StatusCode::NOT_MODIFIED.into_response();
+                }
+                (
+                    [("etag", "\"v1\"")],
+                    "<rss><channel><item><title>Cached</title><link>https://c.example/1</link></item></channel></rss>",
+                )
+                    .into_response()
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (format!("http://{addr}/feed.xml"), conditional_hits)
+}
+
+use axum::response::IntoResponse as _;
+
+async fn disable_all_except(c: &reqwest::Client, base: &str, s: &str, keep: &str) {
+    let v = get_json(c, base, s, "/api/connectors").await;
+    for conn in v.as_array().unwrap() {
+        let cid = conn["connector_id"].as_str().unwrap();
+        if cid != keep {
+            patch(c, base, s, cid, json!({ "enabled": false })).await;
+        }
+    }
+}
+
+async fn connector_by_id(c: &reqwest::Client, base: &str, s: &str, id: &str) -> Value {
+    get_json(c, base, s, "/api/connectors")
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == id)
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn second_fetch_is_conditional_and_records_health() {
+    let base = spawn().await;
+    let c = client();
+    let (feed, conditional_hits) = serve_etag_feed().await;
+    let s = register(&c, &base, "pete").await;
+    let created = create_instance(&c, &base, &s, "Cached Blog", &feed).await;
+    let id = created["connector_id"].as_str().unwrap().to_string();
+    disable_all_except(&c, &base, &s, &id).await;
+
+    let first = fetch(&c, &base, &s).await;
+    assert_eq!(first["results"][0]["inserted"], 1);
+    let second = fetch(&c, &base, &s).await;
+    assert_eq!(second["results"][0]["inserted"], 0, "{second}");
+    assert_eq!(second["results"][0]["error"], Value::Null);
+    assert_eq!(
+        conditional_hits.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "second fetch did not send If-None-Match"
+    );
+
+    let conn = connector_by_id(&c, &base, &s, &id).await;
+    assert!(conn["last_fetch_at"].as_i64().is_some(), "{conn}");
+    assert!(conn["last_success_at"].as_i64().is_some(), "{conn}");
+    assert_eq!(conn["last_error"], Value::Null);
+    assert_eq!(conn["consecutive_failures"], 0);
+}
+
+#[tokio::test]
+async fn failed_fetch_records_error_and_success_resets_it() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "quinn").await;
+    // Nothing listening on port 1.
+    let created = create_instance(&c, &base, &s, "Dead Blog", "http://127.0.0.1:1/feed.xml").await;
+    let id = created["connector_id"].as_str().unwrap().to_string();
+    disable_all_except(&c, &base, &s, &id).await;
+
+    fetch(&c, &base, &s).await;
+    let conn = connector_by_id(&c, &base, &s, &id).await;
+    assert_eq!(conn["consecutive_failures"], 1, "{conn}");
+    assert!(conn["last_error"].as_str().is_some(), "{conn}");
+    assert_eq!(conn["last_success_at"], Value::Null);
+
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Alive</title><link>https://a.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    patch(&c, &base, &s, &id, json!({ "config": { "url": feed } })).await;
+    fetch(&c, &base, &s).await;
+    let conn = connector_by_id(&c, &base, &s, &id).await;
+    assert_eq!(conn["consecutive_failures"], 0, "{conn}");
+    assert_eq!(conn["last_error"], Value::Null);
+    assert!(conn["last_success_at"].as_i64().is_some());
+}
+
+// Slice B4: feed autodiscovery with preview.
+
+async fn serve_site() -> String {
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html(
+                    r#"<!doctype html><html><head><title>Blog</title>
+                    <link rel="stylesheet" href="/style.css">
+                    <link rel="alternate" type="application/rss+xml" title="Blog RSS" href="/feed.xml">
+                    <link rel="alternate" type="application/atom+xml" href="https://feeds.example.com/blog.atom">
+                    </head><body>hi</body></html>"#,
+                )
+            }),
+        )
+        .route(
+            "/feed.xml",
+            axum::routing::get(|| async {
+                "<rss><channel><title>Blog</title><item><title>First</title><link>https://b.example/1</link></item><item><title>Second</title><link>https://b.example/2</link></item></channel></rss>"
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn discover_finds_feed_links_on_a_page() {
+    let base = spawn().await;
+    let c = client();
+    let site = serve_site().await;
+    let s = register(&c, &base, "ruth").await;
+
+    let r = post_json(&c, &base, &s, "/api/discover", json!({ "url": site })).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    let candidates = v["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{v}");
+    assert_eq!(candidates[0]["url"], format!("{site}/feed.xml"));
+    assert_eq!(candidates[0]["title"], "Blog RSS");
+    assert_eq!(candidates[0]["kind"], "rss");
+    assert_eq!(candidates[1]["url"], "https://feeds.example.com/blog.atom");
+    assert_eq!(candidates[1]["kind"], "atom");
+}
+
+#[tokio::test]
+async fn discover_recognizes_a_direct_feed_url_and_previews_it() {
+    let base = spawn().await;
+    let c = client();
+    let site = serve_site().await;
+    let s = register(&c, &base, "sam").await;
+    let feed = format!("{site}/feed.xml");
+
+    let r = post_json(&c, &base, &s, "/api/discover", json!({ "url": feed })).await;
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["candidates"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["candidates"][0]["url"], feed);
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/discover/preview",
+        json!({ "url": feed }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["items"][0]["title"], "First");
+    assert_eq!(v["items"][1]["url"], "https://b.example/2");
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/discover",
+        json!({ "url": "not a url" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}

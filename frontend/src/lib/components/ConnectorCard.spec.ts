@@ -15,6 +15,11 @@ const connector: Connector = {
 	description: 'Any RSS/Atom URL you supply in config',
 	enabled: false,
 	config: { url: 'https://example.com/feed.xml' },
+	instance_of: null,
+	last_fetch_at: null,
+	last_success_at: null,
+	last_error: null,
+	consecutive_failures: 0,
 	config_fields: [
 		{
 			key: 'url',
@@ -128,5 +133,55 @@ describe('ConnectorCard', () => {
 
 		expect(await screen.findByRole('alert')).toHaveTextContent('database is locked');
 		expect(checkbox).not.toBeChecked();
+	});
+});
+
+describe('ConnectorCard instances', () => {
+	it('offers delete only for user-defined instances and calls DELETE', async () => {
+		const backend = fakeFetch(() => new Response(null, { status: 204 }));
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		const ondeleted = vi.fn();
+		render(ConnectorCard, {
+			connector: {
+				...connector,
+				connector_id: 'custom_rss-my-blog',
+				name: 'My Blog',
+				instance_of: 'custom_rss'
+			},
+			api,
+			ondeleted
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /delete/i }));
+
+		await waitFor(() => expect(backend.calls).toHaveLength(1));
+		expect(backend.calls[0]).toEqual({
+			method: 'DELETE',
+			path: '/api/connectors/custom_rss-my-blog',
+			body: undefined
+		});
+		expect(ondeleted).toHaveBeenCalled();
+	});
+
+	it('shows no delete button for built-in connectors', () => {
+		setup();
+		expect(screen.queryByRole('button', { name: /delete/i })).toBeNull();
+	});
+});
+
+describe('ConnectorCard health', () => {
+	it('shows the last error and failure count', () => {
+		const backend = fakeFetch(() => json(connector));
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		render(ConnectorCard, {
+			connector: {
+				...connector,
+				last_fetch_at: 1796119200,
+				last_error: 'HTTP 403',
+				consecutive_failures: 3
+			},
+			api
+		});
+		expect(screen.getByText(/last fetch failed: HTTP 403 \(3 in a row\)/)).toBeInTheDocument();
 	});
 });

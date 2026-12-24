@@ -142,9 +142,199 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The created instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connector"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown connector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/connectors/export/opml": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "export_opml",
+        "responses": {
+          "200": {
+            "description": "OPML subscription list",
+            "content": {
+              "text/x-opml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/connectors/import/opml": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "import_opml",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpmlImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Import counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpmlImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an OPML document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/connectors/{id}": {
+      "delete": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Instance deleted"
+          },
+          "400": {
+            "description": "Built-in connectors cannot be deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown connector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "connectors"
@@ -154,7 +344,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Connector id",
+            "description": "Connector or instance id",
             "required": true,
             "schema": {
               "type": "string"
@@ -204,6 +394,126 @@
           },
           "404": {
             "description": "Unknown connector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/discover": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "discover",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Feed candidates declared by the page (or the URL itself)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream fetch failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/discover/preview": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "discover_preview",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoverRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "First items of the feed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PreviewResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Upstream fetch failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -332,7 +642,12 @@
           "description",
           "enabled",
           "config",
-          "config_fields"
+          "config_fields",
+          "instance_of",
+          "last_fetch_at",
+          "last_success_at",
+          "last_error",
+          "consecutive_failures"
         ],
         "properties": {
           "category": {
@@ -350,6 +665,10 @@
           "connector_id": {
             "type": "string"
           },
+          "consecutive_failures": {
+            "type": "integer",
+            "format": "int64"
+          },
           "description": {
             "type": "string"
           },
@@ -358,6 +677,36 @@
           },
           "engine": {
             "type": "string"
+          },
+          "instance_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Registry connector this is a user-defined instance of; `null` for\nbuilt-in connectors."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last fetch failed; `null` after a success."
+          },
+          "last_fetch_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last fetch attempt, epoch seconds."
+          },
+          "last_success_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Last successful fetch (including 304), epoch seconds."
           },
           "name": {
             "type": "string"
@@ -389,6 +738,27 @@
             "type": "string"
           },
           "placeholder": {
+            "type": "string"
+          }
+        }
+      },
+      "ConnectorCreate": {
+        "type": "object",
+        "description": "Creates a user-defined instance of a registry connector.",
+        "required": [
+          "connector_id",
+          "name",
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object"
+          },
+          "connector_id": {
+            "type": "string",
+            "description": "Registry connector to instance, e.g. `custom_rss`."
+          },
+          "name": {
             "type": "string"
           }
         }
@@ -435,6 +805,13 @@
               "boolean",
               "null"
             ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rename a user-defined instance."
           }
         }
       },
@@ -453,6 +830,31 @@
           }
         }
       },
+      "DiscoverRequest": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "DiscoverResult": {
+        "type": "object",
+        "required": [
+          "candidates"
+        ],
+        "properties": {
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeedCandidate"
+            }
+          }
+        }
+      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -460,6 +862,29 @@
         ],
         "properties": {
           "error": {
+            "type": "string"
+          }
+        }
+      },
+      "FeedCandidate": {
+        "type": "object",
+        "required": [
+          "url",
+          "title",
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`rss` or `atom`."
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
             "type": "string"
           }
         }
@@ -564,6 +989,73 @@
         "properties": {
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "OpmlImport": {
+        "type": "object",
+        "required": [
+          "opml"
+        ],
+        "properties": {
+          "opml": {
+            "type": "string"
+          }
+        }
+      },
+      "OpmlImportResult": {
+        "type": "object",
+        "required": [
+          "created",
+          "skipped",
+          "invalid"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invalid": {
+            "type": "integer",
+            "description": "Outlines whose URL was not a valid http(s) feed URL.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "description": "Already subscribed; left untouched.",
+            "minimum": 0
+          }
+        }
+      },
+      "PreviewItem": {
+        "type": "object",
+        "required": [
+          "title",
+          "url"
+        ],
+        "properties": {
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "PreviewResult": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PreviewItem"
+            }
           }
         }
       }

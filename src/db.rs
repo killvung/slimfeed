@@ -33,6 +33,8 @@ fn migrations() -> Migrations<'static> {
             include_str!("../migrations/03_item_published_at_ts.sql"),
             create_items_index,
         ),
+        M::up(include_str!("../migrations/04_connector_instances.sql")),
+        M::up(include_str!("../migrations/05_fetch_health.sql")),
     ])
 }
 
@@ -75,6 +77,17 @@ pub struct UserConnector {
     pub connector_id: String,
     pub enabled: bool,
     pub config: Value,
+    /// Registry connector this row is a user-defined instance of; `None` for
+    /// the built-in row whose `connector_id` is the registry id.
+    pub instance_of: Option<String>,
+    /// Display name override, set for instances.
+    pub name: Option<String>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub last_fetch_at: Option<i64>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub consecutive_failures: i64,
 }
 pub struct ItemRow {
     pub source_id: String,
@@ -225,7 +238,7 @@ impl Db {
     pub fn user_connectors(&self, user_id: i64) -> DbResult<Vec<UserConnector>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT connector_id, enabled, config_json FROM user_connectors WHERE user_id=?1 ORDER BY connector_id",
+            "SELECT connector_id, enabled, config_json, instance_of, name, etag, last_modified, last_fetch_at, last_success_at, last_error, consecutive_failures FROM user_connectors WHERE user_id=?1 ORDER BY rowid",
         )?;
         let rows = stmt.query_map(params![user_id], |r| {
             let cfg: String = r.get(2)?;
@@ -233,6 +246,14 @@ impl Db {
                 connector_id: r.get(0)?,
                 enabled: r.get::<_, i64>(1)? != 0,
                 config: serde_json::from_str(&cfg).unwrap_or(Value::Object(Default::default())),
+                instance_of: r.get(3)?,
+                name: r.get(4)?,
+                etag: r.get(5)?,
+                last_modified: r.get(6)?,
+                last_fetch_at: r.get(7)?,
+                last_success_at: r.get(8)?,
+                last_error: r.get(9)?,
+                consecutive_failures: r.get(10)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -246,12 +267,54 @@ impl Db {
         Ok(())
     }
 
+    pub fn create_instance(
+        &self,
+        user_id: i64,
+        connector_id: &str,
+        instance_of: &str,
+        name: &str,
+        config: &Value,
+    ) -> DbResult<()> {
+        self.conn().execute(
+            "INSERT INTO user_connectors(user_id, connector_id, enabled, config_json, instance_of, name) VALUES(?1,?2,1,?3,?4,?5)",
+            params![user_id, connector_id, config.to_string(), instance_of, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_name(&self, user_id: i64, connector_id: &str, name: &str) -> DbResult<()> {
+        self.conn().execute(
+            "UPDATE user_connectors SET name=?1 WHERE user_id=?2 AND connector_id=?3",
+            params![name, user_id, connector_id],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a user-defined instance and its items. Returns false when the
+    /// row does not exist or is a built-in connector.
+    pub fn delete_instance(&self, user_id: i64, connector_id: &str) -> DbResult<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let deleted = tx.execute(
+            "DELETE FROM user_connectors WHERE user_id=?1 AND connector_id=?2 AND instance_of IS NOT NULL",
+            params![user_id, connector_id],
+        )?;
+        if deleted > 0 {
+            tx.execute(
+                "DELETE FROM items WHERE user_id=?1 AND source_id=?2",
+                params![user_id, connector_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(deleted > 0)
+    }
+
     /// Items fetched under the previous config are dropped when it changes.
     pub fn set_config(&self, user_id: i64, connector_id: &str, config: Value) -> DbResult<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let changed = tx.execute(
-            "UPDATE user_connectors SET config_json=?1 WHERE user_id=?2 AND connector_id=?3 AND config_json<>?1",
+            "UPDATE user_connectors SET config_json=?1, etag=NULL, last_modified=NULL WHERE user_id=?2 AND connector_id=?3 AND config_json<>?1",
             params![config.to_string(), user_id, connector_id],
         )?;
         if changed > 0 {
@@ -354,6 +417,41 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    /// Records one connector's fetch outcome for health display and the
+    /// next conditional request. `validators` replaces the stored
+    /// ETag/Last-Modified when the upstream sent new ones.
+    pub fn record_connector_fetch(
+        &self,
+        user_id: i64,
+        connector_id: &str,
+        error: Option<&str>,
+        validators: Option<(&Option<String>, &Option<String>)>,
+    ) -> DbResult<()> {
+        let conn = self.conn();
+        match (error, validators) {
+            (None, Some((etag, last_modified))) => conn.execute(
+                "UPDATE user_connectors SET last_fetch_at=?1, last_success_at=?1, last_error=NULL, consecutive_failures=0, etag=?2, last_modified=?3 WHERE user_id=?4 AND connector_id=?5",
+                params![now(), etag, last_modified, user_id, connector_id],
+            )?,
+            (None, None) => conn.execute(
+                "UPDATE user_connectors SET last_fetch_at=?1, last_success_at=?1, last_error=NULL, consecutive_failures=0 WHERE user_id=?2 AND connector_id=?3",
+                params![now(), user_id, connector_id],
+            )?,
+            (Some(error), _) => conn.execute(
+                "UPDATE user_connectors SET last_fetch_at=?1, last_error=?2, consecutive_failures=consecutive_failures+1 WHERE user_id=?3 AND connector_id=?4",
+                params![now(), error, user_id, connector_id],
+            )?,
+        };
+        Ok(())
+    }
+
+    pub fn all_user_ids(&self) -> DbResult<Vec<i64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT id FROM users ORDER BY id")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     pub fn record_fetch(&self, user_id: i64, summary: &str) -> DbResult<()> {
         self.conn().execute(
             "INSERT INTO fetch_runs(user_id, started_at, summary) VALUES(?1,?2,?3)",
@@ -435,7 +533,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         let conn = db.conn();
-        assert_eq!(user_version(&conn), 3);
+        assert_eq!(user_version(&conn), 5);
         assert!(has_user_id(&conn));
         assert_eq!(item_count(&conn), 0);
     }
@@ -467,7 +565,7 @@ mod tests {
             db.user_credentials("alice").unwrap().map(|(id, _)| id),
             Some(id)
         );
-        assert_eq!(user_version(&db.conn()), 3);
+        assert_eq!(user_version(&db.conn()), 5);
     }
 
     fn db_with_enabled(connector_id: &str) -> (Db, i64) {

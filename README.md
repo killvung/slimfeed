@@ -10,7 +10,9 @@ I built this to learn low-level development. My machines do not have much RAM, a
 
 - User accounts with password login.
 - Each user picks their own sources (connectors) and settings.
-- Fetch on demand with one button. All enabled sources are fetched at the same time.
+- Fetch on demand with one button, or on a schedule (every 30 minutes by default). Unchanged sources answer 304 to conditional requests, so scheduled fetches stay cheap.
+- Add your own sources: extra instances of any connector with settings (a second RSS feed, another Lemmy instance), OPML import/export, and feed autodiscovery from a website URL with preview.
+- Per-source fetch health: last success, last error, consecutive failures.
 - One binary. The web UI is built into it.
 - Data is stored in a single SQLite file.
 - No API keys needed for any source.
@@ -80,6 +82,7 @@ Set these environment variables before starting the server.
 | `HOST` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` to allow other machines. |
 | `PORT` | `3000` | Port to listen on. |
 | `ALLOW_PRIVATE_FETCH` | off | Set to `1` to let sources fetch from localhost or private IPs. Only use this on a trusted setup. |
+| `FETCH_INTERVAL_SECS` | `1800` | Scheduled fetch period for all users. `0` disables it. |
 | `COOKIE_SECURE` | off | Set to `1` when serving over HTTPS. Leave it off for plain http on localhost. |
 | `RUST_LOG` | `slimfeed=info,tower_http=debug` | Log level. |
 
@@ -204,8 +207,14 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | POST | `/api/auth/login` | Body: `{"username", "password"}` |
 | POST | `/api/auth/logout` | |
 | GET | `/api/me` | Current user |
-| GET | `/api/connectors` | Your connectors and settings |
-| PATCH | `/api/connectors/{id}` | Body: `{"enabled": true, "config": {...}}`. Both fields optional. |
+| GET | `/api/connectors` | Your connectors, settings, and fetch health |
+| POST | `/api/connectors` | Create an instance: `{"connector_id": "custom_rss", "name": "My Blog", "config": {"url": "..."}}` |
+| PATCH | `/api/connectors/{id}` | Body: `{"enabled": true, "config": {...}, "name": "..."}`. All fields optional. |
+| DELETE | `/api/connectors/{id}` | Delete a user-defined instance and its items |
+| POST | `/api/connectors/import/opml` | Body: `{"opml": "..."}`. Returns created/skipped/invalid counts. |
+| GET | `/api/connectors/export/opml` | Your RSS sources as an OPML subscription list |
+| POST | `/api/discover` | Body: `{"url": "https://blog.example"}`. Returns feed candidates declared by the page. |
+| POST | `/api/discover/preview` | Body: `{"url": "...feed.xml"}`. Returns the first items. |
 | GET | `/api/feed?limit=50` | Newest items first by publication time. Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
 | POST | `/api/fetch` | Fetch all enabled connectors now |
 | GET | `/api/status` | Item, user and connector counts |
