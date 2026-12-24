@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction};
 use rusqlite_migration::{HookResult, Migrations, M};
 use serde_json::Value;
 
-use crate::parsers::ItemDraft;
+use crate::parsers::{parse_published_at, ItemDraft};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -29,6 +29,10 @@ fn migrations() -> Migrations<'static> {
     Migrations::new(vec![
         M::up_with_hook(INIT_SQL, drop_legacy_items),
         M::up(include_str!("../migrations/02_item_description.sql")),
+        M::up_with_hook(
+            include_str!("../migrations/03_item_published_at_ts.sql"),
+            create_items_index,
+        ),
     ])
 }
 
@@ -42,6 +46,23 @@ fn drop_legacy_items(tx: &Transaction) -> HookResult {
     if !has_user_id {
         tx.execute_batch("DROP TABLE items")?;
         tx.execute_batch(INIT_SQL)?;
+    }
+    Ok(())
+}
+
+/// Feed ordering index. Skipped when `items` predates `user_id`; such a
+/// database is already unusable and must still open so it can be inspected.
+fn create_items_index(tx: &Transaction) -> HookResult {
+    let has_user_id: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('items') WHERE name='user_id')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_user_id {
+        tx.execute_batch(
+            "CREATE INDEX IF NOT EXISTS items_user_fetched \
+             ON items(user_id, fetched_at DESC, id DESC)",
+        )?;
     }
     Ok(())
 }
@@ -63,7 +84,10 @@ pub struct ItemRow {
     pub author: Option<String>,
     pub body: Option<String>,
     pub description: Option<String>,
-    pub published_at: Option<String>,
+    /// Epoch seconds, parsed from the source date at ingest.
+    pub published_at: Option<i64>,
+    pub fetched_at: i64,
+    pub score: Option<i64>,
 }
 
 fn now() -> i64 {
@@ -74,10 +98,38 @@ fn is_unique_violation(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::ConstraintViolation)
 }
 
+/// Fills `published_at_ts` for rows stored before migration 03. Runs on every
+/// open; after the first pass the select matches nothing.
+fn backfill_published_at_ts(conn: &mut Connection) -> DbResult<()> {
+    let rows: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, published_at FROM items \
+             WHERE published_at_ts IS NULL AND published_at IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.transaction()?;
+    for (id, published_at) in rows {
+        if let Some(ts) = parse_published_at(&published_at) {
+            tx.execute(
+                "UPDATE items SET published_at_ts=?1 WHERE id=?2",
+                params![ts, id],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 impl Db {
     pub fn open(path: &str) -> DbResult<Self> {
         let mut conn = Connection::open(path)?;
         migrations().to_latest(&mut conn)?;
+        backfill_published_at_ts(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -230,8 +282,24 @@ impl Db {
             } else {
                 it.external_id.clone()
             };
-            tx.execute("INSERT INTO items(user_id, source_id, external_id, title, url, author, body, description, published_at, score, fetched_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
-                ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET title=excluded.title, url=excluded.url, author=excluded.author, body=excluded.body, description=excluded.description, published_at=excluded.published_at, score=excluded.score, fetched_at=excluded.fetched_at",
+            let fetched_at = now();
+            // A source date far in the future is a broken clock, not news;
+            // clamp it so the item cannot pin itself to the top of the feed.
+            let published_at_ts = it
+                .published_at
+                .as_deref()
+                .and_then(parse_published_at)
+                .map(|ts| ts.min(fetched_at + 3600));
+            tx.execute(
+                "INSERT INTO items(user_id, source_id, external_id, title, url, author, body, \
+                 description, published_at, published_at_ts, score, fetched_at) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12) \
+                 ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET \
+                 title=excluded.title, url=excluded.url, author=excluded.author, \
+                 body=excluded.body, description=excluded.description, \
+                 published_at=excluded.published_at, \
+                 published_at_ts=excluded.published_at_ts, score=excluded.score, \
+                 fetched_at=excluded.fetched_at",
                 params![
                     user_id,
                     source_id,
@@ -239,11 +307,16 @@ impl Db {
                     it.title.chars().take(500).collect::<String>(),
                     it.url,
                     it.author,
-                    it.body.as_ref().map(|b| b.chars().take(2000).collect::<String>()),
-                    it.description.as_ref().map(|d| d.chars().take(500).collect::<String>()),
+                    it.body
+                        .as_ref()
+                        .map(|b| b.chars().take(2000).collect::<String>()),
+                    it.description
+                        .as_ref()
+                        .map(|d| d.chars().take(500).collect::<String>()),
                     it.published_at,
+                    published_at_ts,
                     it.score,
-                    now()
+                    fetched_at
                 ],
             )?;
             n += 1;
@@ -255,10 +328,14 @@ impl Db {
     pub fn feed_for_user(&self, user_id: i64, limit: usize) -> DbResult<Vec<ItemRow>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, i.description, i.published_at FROM items i
-             JOIN user_connectors uc ON uc.user_id = i.user_id AND uc.connector_id = i.source_id AND uc.enabled=1
-             WHERE i.user_id=?1
-             ORDER BY i.fetched_at DESC, i.id DESC LIMIT ?2",
+            "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, \
+             i.description, i.published_at_ts, i.fetched_at, i.score \
+             FROM items i \
+             JOIN user_connectors uc \
+               ON uc.user_id = i.user_id AND uc.connector_id = i.source_id AND uc.enabled=1 \
+             WHERE i.user_id=?1 \
+             ORDER BY COALESCE(i.published_at_ts, i.fetched_at) DESC, i.id DESC \
+             LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![user_id, limit as i64], |r| {
             Ok(ItemRow {
@@ -270,6 +347,8 @@ impl Db {
                 body: r.get(5)?,
                 description: r.get(6)?,
                 published_at: r.get(7)?,
+                fetched_at: r.get(8)?,
+                score: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -356,7 +435,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         let conn = db.conn();
-        assert_eq!(user_version(&conn), 2);
+        assert_eq!(user_version(&conn), 3);
         assert!(has_user_id(&conn));
         assert_eq!(item_count(&conn), 0);
     }
@@ -388,7 +467,7 @@ mod tests {
             db.user_credentials("alice").unwrap().map(|(id, _)| id),
             Some(id)
         );
-        assert_eq!(user_version(&db.conn()), 2);
+        assert_eq!(user_version(&db.conn()), 3);
     }
 
     fn db_with_enabled(connector_id: &str) -> (Db, i64) {

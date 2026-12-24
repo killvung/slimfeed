@@ -3,6 +3,7 @@ import type { components } from './schema';
 type Schemas = components['schemas'];
 
 export type Connector = Schemas['Connector'];
+export type ConnectorConfigField = Schemas['ConnectorConfigField'];
 export type ConnectorPatch = Schemas['ConnectorPatch'];
 export type ConnectorFetch = Schemas['ConnectorFetch'];
 export type Credentials = Schemas['Credentials'];

@@ -1,22 +1,80 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let resp = client.get(url).send().await.map_err(send_err)?;
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("HTTP {status}"));
-    }
-    resp.text().await.map_err(|e| e.to_string())
+/// Why a connector fetch failed, typed so callers can branch on it:
+/// back off on 429, give up on 403, report a blocked address differently
+/// from a network failure.
+#[derive(Debug, thiserror::Error)]
+pub enum FetchError {
+    #[error("{0}")]
+    InvalidConfig(String),
+    #[error("HTTP {status}")]
+    Http { status: u16 },
+    #[error("timeout")]
+    Timeout,
+    #[error("response larger than {limit} bytes")]
+    TooLarge { limit: usize },
+    #[error("blocked: {0}")]
+    Blocked(String),
+    #[error("{0}")]
+    Network(String),
+    #[error("json: {0}")]
+    Decode(#[from] serde_json::Error),
 }
 
-fn send_err(e: reqwest::Error) -> String {
+/// Largest upstream response body accepted. Feeds and API pages for 20 items
+/// are far below this; anything bigger is a hostile or broken upstream and
+/// must not be buffered whole on a small machine.
+pub const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, FetchError> {
+    let mut resp = client.get(url).send().await.map_err(send_err)?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(FetchError::Http {
+            status: status.as_u16(),
+        });
+    }
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_BODY_BYTES as u64)
+    {
+        return Err(FetchError::TooLarge {
+            limit: MAX_BODY_BYTES,
+        });
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(send_err)? {
+        if body.len() + chunk.len() > MAX_BODY_BYTES {
+            return Err(FetchError::TooLarge {
+                limit: MAX_BODY_BYTES,
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+fn send_err(e: reqwest::Error) -> FetchError {
+    if e.is_timeout() {
+        return FetchError::Timeout;
+    }
     let mut root = std::error::Error::source(&e);
     while let Some(next) = root.and_then(|r| r.source()) {
         root = Some(next);
     }
-    match root {
+    let message = match root {
         Some(r) => format!("{e}: {r}"),
         None => e.to_string(),
+    };
+    // The SSRF guard reports through the resolver and redirect policy; those
+    // messages are ours, so matching them is reliable.
+    if message.contains("blocked non-public address")
+        || message.contains("has no public address")
+        || message.contains("non-public or non-http(s) url blocked")
+    {
+        FetchError::Blocked(message)
+    } else {
+        FetchError::Network(message)
     }
 }
 

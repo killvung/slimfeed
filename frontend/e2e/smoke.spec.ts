@@ -49,11 +49,11 @@ test('register, configure a connector, fetch, read the feed, log out', async ({ 
 	}
 
 	const card = page.locator('.card').filter({ hasText: 'Custom RSS/Atom' });
-	await card.getByRole('textbox').fill('not json');
+	await card.getByLabel('Feed URL').fill('not a url');
 	await card.getByRole('button', { name: 'Save config' }).click();
-	await expect(card.getByRole('alert')).toContainText('Invalid JSON');
+	await expect(card.getByRole('alert')).toContainText('must be a valid URL');
 
-	await card.getByRole('textbox').fill(JSON.stringify({ url: feedUrl }));
+	await card.getByLabel('Feed URL').fill(feedUrl);
 	await card.getByRole('button', { name: 'Save config' }).click();
 	await expect(card.getByRole('status')).toHaveText('Saved');
 	await card.getByRole('checkbox').check();

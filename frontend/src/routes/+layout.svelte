@@ -8,7 +8,7 @@
 
 <svelte:head>
 	<link rel="icon" href={favicon} />
-	<title>Feed aggregator</title>
+	<title>slimfeed</title>
 </svelte:head>
 
 {@render children()}

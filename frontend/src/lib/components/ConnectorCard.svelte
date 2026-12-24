@@ -11,25 +11,23 @@
 	let { connector, api = defaultApi, onupdated }: Props = $props();
 
 	let current = $derived(connector);
-	let configText = $derived(JSON.stringify(current.config, null, 2));
 	let busy = $state(false);
 	let error = $state('');
 	let saved = $state(false);
 
-	type Parsed = { ok: true; config: Record<string, unknown> } | { ok: false; error: string };
-
-	function parseConfig(text: string): Parsed {
-		let value: unknown;
-		try {
-			value = JSON.parse(text);
-		} catch (e) {
-			return { ok: false, error: `Invalid JSON: ${(e as Error).message}` };
-		}
-		if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-			return { ok: false, error: 'Config must be a JSON object' };
-		}
-		return { ok: true, config: value as Record<string, unknown> };
+	// One text value per declared config field, seeded from the saved config.
+	// The server declares the fields and validates the patch; this form only
+	// renders them, so adding a setting needs no frontend change.
+	function seedValues(c: Connector): Record<string, string> {
+		const config = c.config as Record<string, unknown>;
+		return Object.fromEntries(
+			c.config_fields.map((field) => [field.key, String(config[field.key] ?? '')])
+		);
 	}
+
+	// Seeded once from props on purpose; patch() reseeds from the server reply.
+	// svelte-ignore state_referenced_locally
+	let values = $state<Record<string, string>>(seedValues(connector));
 
 	async function patch(body: ConnectorPatch): Promise<boolean> {
 		busy = true;
@@ -45,6 +43,7 @@
 				return false;
 			}
 			current = data;
+			values = seedValues(data);
 			onupdated?.(data);
 			return true;
 		} catch {
@@ -61,13 +60,17 @@
 	}
 
 	async function saveConfig() {
-		const parsed = parseConfig(configText);
-		if (!parsed.ok) {
-			saved = false;
-			error = parsed.error;
-			return;
+		const config: Record<string, string> = {};
+		for (const field of current.config_fields) {
+			const value = (values[field.key] ?? '').trim();
+			if (!value) {
+				saved = false;
+				error = `${field.label} must not be empty`;
+				return;
+			}
+			config[field.key] = value;
 		}
-		saved = await patch({ config: parsed.config });
+		saved = await patch({ config });
 	}
 </script>
 
@@ -79,10 +82,22 @@
 		<input type="checkbox" checked={current.enabled} disabled={busy} onchange={toggle} />
 		enabled
 	</label>
-	<p>
-		<textarea rows="4" aria-label="Config for {current.name}" bind:value={configText}></textarea>
-	</p>
-	<button type="button" disabled={busy} onclick={saveConfig}>Save config</button>
+	{#each current.config_fields as field (field.key)}
+		<p>
+			<label>
+				{field.label}<br />
+				<input
+					type={field.kind === 'url' ? 'url' : 'text'}
+					placeholder={field.placeholder}
+					bind:value={values[field.key]}
+				/>
+			</label>
+			{#if field.help}<span class="meta">{field.help}</span>{/if}
+		</p>
+	{/each}
+	{#if current.config_fields.length > 0}
+		<button type="button" disabled={busy} onclick={saveConfig}>Save config</button>
+	{/if}
 	{#if saved}<span class="meta" role="status">Saved</span>{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 </div>

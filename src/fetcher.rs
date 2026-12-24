@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use futures::future::join_all;
+use futures::stream::{self, StreamExt};
 
 use crate::connectors::{self, ConnectorDef, FetchError};
 use crate::db::{Db, DbResult};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const ITEMS_PER_CONNECTOR: usize = 20;
+/// Bounds simultaneous upstream requests (and their response bodies) no
+/// matter how many connectors a user enables.
+const MAX_CONCURRENT_FETCHES: usize = 4;
 
 #[derive(Debug)]
 pub struct FetchReport {
@@ -58,7 +61,11 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
                 (uc.connector_id, fetched)
             })
         });
-    let results = join_all(futs).await;
+    // buffered keeps registry order in the report while capping concurrency.
+    let results: Vec<_> = stream::iter(futs)
+        .buffered(MAX_CONCURRENT_FETCHES)
+        .collect()
+        .await;
 
     let outcomes: Vec<_> = results
         .into_iter()

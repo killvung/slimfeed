@@ -13,6 +13,8 @@ function item(overrides: Partial<FeedItem>): FeedItem {
 		body: null,
 		description: null,
 		published_at: null,
+		fetched_at: 1796119200,
+		score: null,
 		...overrides
 	};
 }
@@ -51,12 +53,12 @@ describe('FeedList', () => {
 		expect(screen.getByText('<a href="javascript:alert(3)">click</a>')).toBeInTheDocument();
 	});
 
-	it('shows source, author and date in the meta line', () => {
+	it('shows source, author, date and score in the meta line', () => {
 		render(FeedList, {
-			items: [item({ source_id: 'reddit', author: 'alice', published_at: '2026-12-01T10:00:00Z' })]
+			items: [item({ source_id: 'reddit', author: 'alice', published_at: 1796119200, score: 42 })]
 		});
 
-		expect(screen.getByText('[reddit] alice 2026-12-01T10:00:00Z')).toBeInTheDocument();
+		expect(screen.getByText('[reddit] alice 2026-12-01 10:00 UTC score 42')).toBeInTheDocument();
 	});
 
 	it('shows the description as plain text before the body', () => {

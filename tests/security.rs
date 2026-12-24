@@ -2,9 +2,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use feed_aggregator::app::{router, AppState};
-use feed_aggregator::net::{is_public_ip, public_only};
 use serde_json::{json, Value};
+use slimfeed::app::{router, AppState};
+use slimfeed::net::{is_public_ip, public_only};
 
 const FEED: &str = r#"<rss><channel><item><title>Internal secret</title><link>https://internal.example/1</link></item></channel></rss>"#;
 
@@ -404,4 +404,59 @@ fn ip_classification() {
             "{ip} should be allowed"
         );
     }
+}
+
+#[tokio::test]
+async fn responses_carry_security_headers() {
+    let base = spawn(false).await;
+    let r = client()
+        .get(format!("{base}/healthz"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let h = r.headers();
+    assert_eq!(h["x-content-type-options"], "nosniff");
+    assert_eq!(h["x-frame-options"], "DENY");
+    assert_eq!(h["referrer-policy"], "same-origin");
+    let csp = h["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("default-src 'self'"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+}
+
+#[tokio::test]
+async fn oversized_upstream_body_is_rejected() {
+    // 3MB of RSS-shaped padding, over the 2MB cap.
+    let big = format!(
+        "<rss><channel><item><title>{}</title></item></channel></rss>",
+        "x".repeat(3 * 1024 * 1024)
+    );
+    let app = axum::Router::new().fallback(move || {
+        let big = big.clone();
+        async move { big }
+    });
+    let addr = serve(app).await;
+
+    let base = spawn(true).await;
+    let c = client();
+    let s = user_with_custom_rss(&c, &base, "mallory", &format!("http://{addr}/feed.xml")).await;
+    let r = c
+        .post(format!("{base}/api/fetch"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    let rss = v["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == "custom_rss")
+        .unwrap();
+    assert!(rss["inserted"].is_null(), "{rss}");
+    assert!(
+        rss["error"].as_str().unwrap().contains("larger than"),
+        "{rss}"
+    );
 }

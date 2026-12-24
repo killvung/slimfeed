@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use feed_aggregator::app::{router, AppState};
 use serde_json::{json, Value};
+use slimfeed::app::{router, AppState};
 
 static N: AtomicU32 = AtomicU32::new(0);
 
@@ -461,8 +461,44 @@ async fn openapi_spec_is_served() {
     assert_eq!(r.status(), 200);
     let doc: Value = r.json().await.unwrap();
     assert!(doc["paths"]["/api/feed"].is_object(), "{doc}");
-    assert_eq!(
-        doc,
-        serde_json::to_value(feed_aggregator::app::openapi()).unwrap()
-    );
+    assert_eq!(doc, serde_json::to_value(slimfeed::app::openapi()).unwrap());
+}
+
+#[tokio::test]
+async fn connector_config_is_validated_against_declared_fields() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "ivan").await;
+
+    // The declared fields travel with the connector so clients can render a form.
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    let rss = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["connector_id"] == "custom_rss")
+        .unwrap();
+    assert_eq!(rss["config_fields"][0]["key"], "url");
+    assert_eq!(rss["config_fields"][0]["kind"], "url");
+
+    for config in [
+        json!({ "urll": "https://example.com/feed.xml" }),
+        json!({ "url": "not a url" }),
+        json!({ "url": "ftp://example.com/feed.xml" }),
+        json!({ "url": 42 }),
+    ] {
+        let r = patch(&c, &base, &s, "custom_rss", json!({ "config": config })).await;
+        assert_error(r, 400).await;
+    }
+
+    // A connector with no settings rejects any config keys.
+    let r = patch(
+        &c,
+        &base,
+        &s,
+        "hackernews",
+        json!({ "config": { "query": "rust" } }),
+    )
+    .await;
+    assert_error(r, 400).await;
 }

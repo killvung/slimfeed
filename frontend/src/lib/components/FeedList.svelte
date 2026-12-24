@@ -14,12 +14,23 @@
 		return Array.from(body).slice(0, BODY_LIMIT).join('');
 	}
 
+	function formatDate(epochSeconds: number): string {
+		return `${new Date(epochSeconds * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+	}
+
 	function meta(item: FeedItem): string {
-		return [`[${item.source_id}]`, item.author, item.published_at].filter(Boolean).join(' ');
+		return [
+			`[${item.source_id}]`,
+			item.author,
+			item.published_at === null ? null : formatDate(item.published_at),
+			item.score === null ? null : `score ${item.score}`
+		]
+			.filter(Boolean)
+			.join(' ');
 	}
 </script>
 
-{#each items as item}
+{#each items as item (item.source_id + ':' + item.external_id)}
 	<div class="card">
 		{#if isWebUrl(item.url)}
 			<a href={item.url} rel="noopener noreferrer"><strong>{item.title}</strong></a>
