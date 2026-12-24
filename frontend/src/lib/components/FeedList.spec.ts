@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { render, screen } from '@testing-library/svelte';
+import { fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { vi } from 'vitest';
+import { createApi } from '#lib/api/client.ts';
+import { fakeFetch, json } from '#lib/testing/fake-fetch.ts';
 import type { FeedItem } from '#lib/api/types.ts';
 import FeedList from './FeedList.svelte';
 
@@ -15,6 +18,11 @@ function item(overrides: Partial<FeedItem>): FeedItem {
 		published_at: null,
 		fetched_at: 1796119200,
 		score: null,
+		read_at: null,
+		saved: false,
+		hidden: false,
+		discussion_url: null,
+		also_in: [],
 		...overrides
 	};
 }
@@ -93,5 +101,58 @@ describe('FeedList', () => {
 		render(FeedList, { items: [] });
 
 		expect(screen.getByText('No items yet — press Fetch now.')).toBeInTheDocument();
+	});
+});
+
+describe('FeedList reading actions', () => {
+	it('saves, hides, and marks read through the API', async () => {
+		const backend = fakeFetch(async (req) => {
+			const body = await req.clone().json();
+			return json({ ...item({}), ...body, read_at: body.read ? 1796119200 : null });
+		});
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		const onchanged = vi.fn();
+		render(FeedList, { items: [item({ title: 'Act on me' })], api, onchanged });
+
+		await fireEvent.click(screen.getByRole('button', { name: /save/i }));
+		await waitFor(() => expect(backend.calls).toHaveLength(1));
+		expect(backend.calls[0].path).toBe('/api/items/hackernews/1');
+		expect(backend.calls[0].body).toEqual({ saved: true });
+
+		await fireEvent.click(screen.getByRole('button', { name: /hide/i }));
+		await waitFor(() => expect(backend.calls).toHaveLength(2));
+		expect(backend.calls[1].body).toEqual({ hidden: true });
+		await waitFor(() => expect(onchanged).toHaveBeenCalled());
+	});
+
+	it('shows discussion link and dedupe sources', () => {
+		render(FeedList, {
+			items: [
+				item({
+					title: 'Story',
+					url: 'https://x.example/story',
+					discussion_url: 'https://news.ycombinator.com/item?id=1',
+					also_in: ['lemmy', 'reddit']
+				})
+			]
+		});
+		expect(screen.getByRole('link', { name: /discussion/i })).toHaveAttribute(
+			'href',
+			'https://news.ycombinator.com/item?id=1'
+		);
+		expect(screen.getByText(/also in lemmy, reddit/i)).toBeInTheDocument();
+	});
+
+	it('keyboard: j/k move, s saves the focused item', async () => {
+		const backend = fakeFetch(() => json(item({})));
+		const api = createApi({ fetch: backend.fetch, onUnauthorized: vi.fn() });
+		render(FeedList, {
+			items: [item({ external_id: '1', title: 'One' }), item({ external_id: '2', title: 'Two' })],
+			api
+		});
+		await fireEvent.keyDown(window, { key: 'j' });
+		await fireEvent.keyDown(window, { key: 's' });
+		await waitFor(() => expect(backend.calls).toHaveLength(1));
+		expect(backend.calls[0].path).toBe('/api/items/hackernews/2');
 	});
 });

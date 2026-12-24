@@ -1,9 +1,11 @@
-use axum::extract::{Query, State};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, Query, State};
 use axum::Json;
 
-use super::dto::{ErrorBody, FeedItem, FeedQuery, FetchResult};
+use super::dto::{ErrorBody, FeedItem, FeedQuery, FetchResult, ItemPatch};
 use crate::app::session::ApiUser;
 use crate::app::AppState;
+use crate::db::FeedFilter;
 use crate::error::ApiError;
 use crate::fetcher;
 
@@ -14,7 +16,8 @@ const MAX_LIMIT: usize = 500;
     get, path = "/api/feed", tag = "feed",
     params(FeedQuery),
     responses(
-        (status = 200, description = "Newest first, from enabled connectors only", body = Vec<FeedItem>),
+        (status = 200, description = "Newest first, from enabled connectors only; hidden excluded, cross-source duplicates collapsed", body = Vec<FeedItem>),
+        (status = 400, description = "Unknown sort", body = ErrorBody),
         (status = 401, description = "Not logged in", body = ErrorBody),
     )
 )]
@@ -23,9 +26,62 @@ pub(super) async fn feed(
     ApiUser(uid): ApiUser,
     Query(q): Query<FeedQuery>,
 ) -> Result<Json<Vec<FeedItem>>, ApiError> {
-    let limit = q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
-    let items = st.db.feed_for_user(uid, limit)?;
+    let sort_by_score = match q.sort.as_deref() {
+        None | Some("new") => false,
+        Some("score") => true,
+        Some(other) => {
+            return Err(ApiError::BadRequest(format!(
+                "unknown sort {other:?}; use new or score"
+            )))
+        }
+    };
+    let items = st.db.feed_filtered(
+        uid,
+        &FeedFilter {
+            limit: q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
+            offset: q.offset.unwrap_or(0),
+            query: q.q.filter(|s| !s.trim().is_empty()),
+            source: q.source,
+            unread_only: q.unread.unwrap_or(false),
+            saved_only: q.saved.unwrap_or(false),
+            include_hidden: q.include_hidden.unwrap_or(false),
+            sort_by_score,
+        },
+    )?;
     Ok(Json(items.into_iter().map(FeedItem::from).collect()))
+}
+
+#[utoipa::path(
+    patch, path = "/api/items/{source_id}/{external_id}", tag = "feed",
+    params(
+        ("source_id" = String, Path, description = "Connector or instance id"),
+        ("external_id" = String, Path, description = "Item id within the source"),
+    ),
+    request_body = ItemPatch,
+    responses(
+        (status = 200, description = "The updated item", body = FeedItem),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 404, description = "Unknown item", body = ErrorBody),
+    )
+)]
+pub(super) async fn update_item(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    Path((source_id, external_id)): Path<(String, String)>,
+    patch: Result<Json<ItemPatch>, JsonRejection>,
+) -> Result<Json<FeedItem>, ApiError> {
+    let Json(patch) = patch?;
+    st.db
+        .set_item_state(
+            uid,
+            &source_id,
+            &external_id,
+            patch.read,
+            patch.saved,
+            patch.hidden,
+        )?
+        .map(|item| Json(FeedItem::from(item)))
+        .ok_or(ApiError::NotFound)
 }
 
 #[utoipa::path(

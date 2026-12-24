@@ -11,6 +11,9 @@ pub struct ItemDraft {
     pub description: Option<String>,
     pub published_at: Option<String>,
     pub score: Option<i64>,
+    /// Where the discussion lives when it differs from `url` (HN item page,
+    /// Lemmy post, RSS comments link).
+    pub discussion_url: Option<String>,
 }
 
 fn s(v: &Value, key: &str) -> Option<String> {
@@ -162,6 +165,7 @@ fn draft(id: String, title: String, url: String) -> ItemDraft {
         description: None,
         published_at: None,
         score: None,
+        discussion_url: None,
     }
 }
 
@@ -184,6 +188,12 @@ pub fn parse_hn(v: &Value, limit: usize) -> Vec<ItemDraft> {
                     .unwrap_or_default(),
             );
             d.author = nonempty(s(h, "author"));
+            if !d.external_id.is_empty() {
+                d.discussion_url = Some(format!(
+                    "https://news.ycombinator.com/item?id={}",
+                    d.external_id
+                ));
+            }
             d.published_at = nonempty(s(h, "created_at"));
             d.score = i(h, "points");
             if d.external_id.is_empty() {
@@ -214,6 +224,7 @@ pub fn parse_lemmy(v: &Value, limit: usize) -> Vec<ItemDraft> {
                     .or_else(|| s(post, "ap_id"))
                     .unwrap_or_default(),
             );
+            d.discussion_url = nonempty(s(post, "ap_id")).filter(|u| *u != d.url);
             d.body = nonempty(s(post, "body"));
             d.description = nonempty(s(post, "embed_description"));
             d.published_at = nonempty(s(post, "published"));
@@ -328,6 +339,7 @@ pub fn parse_lobsters(v: &Value, limit: usize) -> Vec<ItemDraft> {
                     .unwrap_or_default(),
             );
             d.author = nonempty(s(p, "submitter"));
+            d.discussion_url = nonempty(s(p, "comments_url")).filter(|u| *u != d.url);
             d.description = nonempty(s(p, "description_plain"));
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "score");
@@ -576,6 +588,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
         body: String,
         description: String,
         date: String,
+        comments: String,
     }
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
@@ -650,6 +663,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                         "pubDate" | "published" | "updated" | "date" if f.date.is_empty() => {
                             f.date = txt
                         }
+                        "comments" if f.comments.is_empty() => f.comments = txt,
                         _ => {}
                     }
                 }
@@ -672,6 +686,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                                 description: nonempty(Some(f.description)),
                                 published_at: nonempty(Some(f.date)),
                                 score: None,
+                                discussion_url: nonempty(Some(f.comments)),
                             });
                         }
                     }

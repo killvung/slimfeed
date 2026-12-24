@@ -180,6 +180,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/items/{source_id}/{external_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["update_item"];
+        trace?: never;
+    };
     "/api/me": {
         parameters: {
             query?: never;
@@ -281,22 +297,30 @@ export interface components {
             url: string;
         };
         FeedItem: {
+            /** @description Other sources carrying the same story (dedupe). */
+            also_in: string[];
             author: string | null;
             body: string | null;
             /** @description Short summary from the source; `null` when it provides none. */
             description: string | null;
+            /** @description Discussion page when it differs from `url`. */
+            discussion_url: string | null;
             external_id: string;
             /**
              * Format: int64
              * @description When this item was last fetched, as epoch seconds.
              */
             fetched_at: number;
+            hidden: boolean;
             /**
              * Format: int64
              * @description Publication time as epoch seconds; `null` when the source gives no
              *     parseable date.
              */
             published_at: number | null;
+            /** Format: int64 */
+            read_at: number | null;
+            saved: boolean;
             /**
              * Format: int64
              * @description Source-native score (points, stars, favourites); `null` when the
@@ -312,6 +336,12 @@ export interface components {
             results: components["schemas"]["ConnectorFetch"][];
             /** @description The same text stored in the fetch history, e.g. `hackernews:20 reddit:ERROR HTTP 403`. */
             summary: string;
+        };
+        /** @description Fields left out are unchanged. */
+        ItemPatch: {
+            hidden?: boolean | null;
+            read?: boolean | null;
+            saved?: boolean | null;
         };
         Me: {
             username: string;
@@ -794,6 +824,16 @@ export interface operations {
             query?: {
                 /** @description Defaults to 50, capped at 500. */
                 limit?: number;
+                offset?: number;
+                /** @description Search title, body, description, and author. */
+                q?: string;
+                /** @description Only this connector/instance id. */
+                source?: string;
+                unread?: boolean;
+                saved?: boolean;
+                include_hidden?: boolean;
+                /** @description `new` (default) or `score`. */
+                sort?: string;
             };
             header?: never;
             path?: never;
@@ -801,13 +841,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Newest first, from enabled connectors only */
+            /** @description Newest first, from enabled connectors only; hidden excluded, cross-source duplicates collapsed */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["FeedItem"][];
+                };
+            };
+            /** @description Unknown sort */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
             /** @description Not logged in */
@@ -841,6 +890,53 @@ export interface operations {
             };
             /** @description Not logged in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    update_item: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Connector or instance id */
+                source_id: string;
+                /** @description Item id within the source */
+                external_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ItemPatch"];
+            };
+        };
+        responses: {
+            /** @description The updated item */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedItem"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown item */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

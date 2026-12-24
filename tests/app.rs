@@ -980,3 +980,143 @@ async fn discover_recognizes_a_direct_feed_url_and_previews_it() {
     .await;
     assert_error(r, 400).await;
 }
+
+// Slice C1: read/save/hide, search/filter/sort/paginate, discussion URL.
+
+const READING_FEED: &str = r#"<rss><channel>
+<item><title>Rust async patterns</title><link>https://r.example/1</link><comments>https://r.example/1/discuss</comments></item>
+<item><title>Go generics compared</title><link>https://r.example/2</link></item>
+<item><title>Rust borrow checker tips</title><link>https://r.example/3</link></item>
+</channel></rss>"#;
+
+async fn reading_user(c: &reqwest::Client, base: &str, name: &str) -> String {
+    let feed = serve_feed(READING_FEED).await;
+    let s = user_with_only(c, base, name, "custom_rss", &feed).await;
+    fetch(c, base, &s).await;
+    s
+}
+
+async fn patch_item(
+    c: &reqwest::Client,
+    base: &str,
+    s: &str,
+    item: &Value,
+    body: Value,
+) -> reqwest::Response {
+    let path = format!(
+        "{base}/api/items/{}/{}",
+        item["source_id"].as_str().unwrap(),
+        urlencoding(item["external_id"].as_str().unwrap())
+    );
+    c.patch(path)
+        .header("cookie", s)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn urlencoding(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn titles(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn items_can_be_read_saved_and_hidden() {
+    let base = spawn().await;
+    let c = client();
+    let s = reading_user(&c, &base, "tara").await;
+    let feed = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(feed.as_array().unwrap().len(), 3);
+    let first = feed[0].clone();
+    assert_eq!(first["read_at"], Value::Null);
+    assert_eq!(first["saved"], false);
+
+    let r = patch_item(
+        &c,
+        &base,
+        &s,
+        &first,
+        json!({ "read": true, "saved": true }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert!(v["read_at"].as_i64().is_some(), "{v}");
+    assert_eq!(v["saved"], true);
+
+    let unread = get_json(&c, &base, &s, "/api/feed?unread=true").await;
+    assert_eq!(unread.as_array().unwrap().len(), 2);
+    let saved = get_json(&c, &base, &s, "/api/feed?saved=true").await;
+    assert_eq!(titles(&saved), titles(&json!([first])));
+
+    let second = feed[1].clone();
+    patch_item(&c, &base, &s, &second, json!({ "hidden": true })).await;
+    let after = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(after.as_array().unwrap().len(), 2);
+    let with_hidden = get_json(&c, &base, &s, "/api/feed?include_hidden=true").await;
+    assert_eq!(with_hidden.as_array().unwrap().len(), 3);
+
+    // Unknown item is 404, another user's item is 404.
+    let r = c
+        .patch(format!("{base}/api/items/custom_rss/nope"))
+        .header("cookie", &s)
+        .json(&json!({ "read": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 404).await;
+}
+
+#[tokio::test]
+async fn feed_search_filter_sort_and_paginate() {
+    let base = spawn().await;
+    let c = client();
+    let s = reading_user(&c, &base, "uma").await;
+
+    let rust = get_json(&c, &base, &s, "/api/feed?q=rust").await;
+    assert_eq!(rust.as_array().unwrap().len(), 2, "{rust}");
+    let none = get_json(&c, &base, &s, "/api/feed?q=python").await;
+    assert_eq!(none.as_array().unwrap().len(), 0);
+    let source = get_json(&c, &base, &s, "/api/feed?source=custom_rss").await;
+    assert_eq!(source.as_array().unwrap().len(), 3);
+    let other = get_json(&c, &base, &s, "/api/feed?source=hackernews").await;
+    assert_eq!(other.as_array().unwrap().len(), 0);
+
+    let page1 = get_json(&c, &base, &s, "/api/feed?limit=2&offset=0").await;
+    let page2 = get_json(&c, &base, &s, "/api/feed?limit=2&offset=2").await;
+    assert_eq!(page1.as_array().unwrap().len(), 2);
+    assert_eq!(page2.as_array().unwrap().len(), 1);
+    assert_ne!(titles(&page1), titles(&page2));
+
+    let bad = c
+        .get(format!("{base}/api/feed?sort=banana"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(bad, 400).await;
+}
+
+#[tokio::test]
+async fn feed_exposes_discussion_url() {
+    let base = spawn().await;
+    let c = client();
+    let s = reading_user(&c, &base, "vera").await;
+    let feed = get_json(&c, &base, &s, "/api/feed?q=async").await;
+    assert_eq!(feed[0]["discussion_url"], "https://r.example/1/discuss");
+}

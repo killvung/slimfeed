@@ -14,6 +14,11 @@
 	let connectors = $state<Connector[]>([]);
 	let items = $state<FeedItem[]>([]);
 	let error = $state('');
+	let query = $state('');
+	let unreadOnly = $state(false);
+	let savedOnly = $state(false);
+	let sort = $state<'new' | 'score'>('new');
+	const PAGE = 50;
 
 	async function loadConnectors() {
 		const { data, error: failure } = await api.GET('/api/connectors');
@@ -21,9 +26,20 @@
 		else error = errorText(failure, 'Could not load connectors');
 	}
 
-	async function loadFeed() {
-		const { data, error: failure } = await api.GET('/api/feed');
-		if (data) items = data;
+	async function loadFeed(offset = 0) {
+		const { data, error: failure } = await api.GET('/api/feed', {
+			params: {
+				query: {
+					limit: PAGE,
+					offset,
+					q: query.trim() || undefined,
+					unread: unreadOnly || undefined,
+					saved: savedOnly || undefined,
+					sort
+				}
+			}
+		});
+		if (data) items = offset === 0 ? data : [...items, ...data];
 		else error = errorText(failure, 'Could not load the feed');
 	}
 
@@ -45,12 +61,32 @@
 
 <h2>Your connectors</h2>
 {#each connectors as connector (connector.connector_id)}
-	<ConnectorCard {connector} onupdated={loadFeed} ondeleted={loadConnectors} />
+	<ConnectorCard {connector} onupdated={() => loadFeed()} ondeleted={loadConnectors} />
 {/each}
 <AddConnector {connectors} oncreated={loadConnectors} />
 <OpmlPanel onimported={loadConnectors} />
 <DiscoverPanel onadded={loadConnectors} />
 
 <h2>Aggregated feed</h2>
-<FetchButton onfetched={loadFeed} />
-<FeedList {items} />
+<FetchButton onfetched={() => loadFeed()} />
+<p>
+	<label>Search <input type="search" bind:value={query} oninput={() => loadFeed()} /></label>
+	<label>
+		<input type="checkbox" bind:checked={unreadOnly} onchange={() => loadFeed()} /> unread
+	</label>
+	<label>
+		<input type="checkbox" bind:checked={savedOnly} onchange={() => loadFeed()} /> saved
+	</label>
+	<label>
+		sort
+		<select bind:value={sort} onchange={() => loadFeed()}>
+			<option value="new">newest</option>
+			<option value="score">score</option>
+		</select>
+	</label>
+	<span class="meta">keys: j/k move, o open, r read, s save, h hide</span>
+</p>
+<FeedList {items} onchanged={() => loadFeed()} />
+{#if items.length >= PAGE}
+	<button type="button" onclick={() => loadFeed(items.length)}>Load more</button>
+{/if}

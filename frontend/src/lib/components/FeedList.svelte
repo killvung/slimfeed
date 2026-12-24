@@ -1,7 +1,51 @@
 <script lang="ts">
+	import { api as defaultApi, type Api } from '#lib/api/client.ts';
 	import type { FeedItem } from '#lib/api/types.ts';
 
-	let { items }: { items: FeedItem[] } = $props();
+	interface Props {
+		items: FeedItem[];
+		api?: Api;
+		onchanged?: () => void;
+	}
+
+	let { items, api = defaultApi, onchanged }: Props = $props();
+
+	let focused = $state(0);
+
+	async function act(item: FeedItem, body: { read?: boolean; saved?: boolean; hidden?: boolean }) {
+		const { data } = await api.PATCH('/api/items/{source_id}/{external_id}', {
+			params: { path: { source_id: item.source_id, external_id: item.external_id } },
+			body
+		});
+		if (data) onchanged?.();
+	}
+
+	function onKeydown(event: KeyboardEvent) {
+		const target = event.target as HTMLElement | null;
+		if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
+		if (items.length === 0) return;
+		const item = items[Math.min(focused, items.length - 1)];
+		switch (event.key) {
+			case 'j':
+				focused = Math.min(focused + 1, items.length - 1);
+				break;
+			case 'k':
+				focused = Math.max(focused - 1, 0);
+				break;
+			case 's':
+				void act(item, { saved: !item.saved });
+				break;
+			case 'h':
+				void act(item, { hidden: true });
+				break;
+			case 'r':
+				void act(item, { read: item.read_at === null });
+				break;
+			case 'o':
+				if (isWebUrl(item.url)) window.open(item.url, '_blank', 'noopener');
+				break;
+		}
+	}
 
 	const BODY_LIMIT = 280;
 
@@ -30,8 +74,9 @@
 	}
 </script>
 
-{#each items as item (item.source_id + ':' + item.external_id)}
-	<div class="card">
+<svelte:window onkeydown={onKeydown} />
+{#each items as item, i (item.source_id + ':' + item.external_id)}
+	<div class={['card', i === focused && 'focused', item.read_at !== null && 'read']}>
 		{#if isWebUrl(item.url)}
 			<a href={item.url} rel="noopener noreferrer"><strong>{item.title}</strong></a>
 		{:else}
@@ -44,7 +89,31 @@
 		{#if item.body}
 			<p>{excerpt(item.body)}</p>
 		{/if}
+		{#if item.also_in.length > 0}
+			<div class="meta">also in {item.also_in.join(', ')}</div>
+		{/if}
+		<p>
+			{#if isWebUrl(item.discussion_url)}
+				<a href={item.discussion_url} rel="noopener noreferrer">discussion</a>
+			{/if}
+			<button type="button" onclick={() => act(item, { read: item.read_at === null })}>
+				{item.read_at === null ? 'Mark read' : 'Mark unread'}
+			</button>
+			<button type="button" onclick={() => act(item, { saved: !item.saved })}>
+				{item.saved ? 'Saved' : 'Save'}
+			</button>
+			<button type="button" onclick={() => act(item, { hidden: true })}>Hide</button>
+		</p>
 	</div>
 {:else}
 	<p>No items yet — press Fetch now.</p>
 {/each}
+
+<style>
+	.focused {
+		outline: 2px solid currentColor;
+	}
+	.read {
+		opacity: 0.65;
+	}
+</style>

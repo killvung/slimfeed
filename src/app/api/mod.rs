@@ -38,5 +38,6 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(connectors::discover))
         .routes(routes!(connectors::discover_preview))
         .routes(routes!(feed::feed))
+        .routes(routes!(feed::update_item))
         .routes(routes!(feed::fetch))
 }
