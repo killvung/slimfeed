@@ -112,6 +112,48 @@
         }
       }
     },
+    "/api/clusters": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Groups of near-duplicate stories by embedding similarity, beyond the\nexact-URL dedupe in the feed.",
+        "operationId": "clusters",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Story clusters of size 2+",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Clusters"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/connectors": {
       "get": {
         "tags": [
@@ -638,7 +680,16 @@
           {
             "name": "sort",
             "in": "query",
-            "description": "`new` (default) or `score`.",
+            "description": "`new` (default), `score`, or `taste` (similar to saved/read).",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "mode",
+            "in": "query",
+            "description": "`semantic` ranks `q` by embedding similarity instead of substring.",
             "required": false,
             "schema": {
               "type": "string"
@@ -1053,6 +1104,34 @@
           "token": {
             "type": "string",
             "description": "Shown once; only its hash is stored. Rotating invalidates the old one."
+          }
+        }
+      },
+      "Cluster": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeedItem"
+            }
+          }
+        }
+      },
+      "Clusters": {
+        "type": "object",
+        "required": [
+          "clusters"
+        ],
+        "properties": {
+          "clusters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Cluster"
+            }
           }
         }
       },

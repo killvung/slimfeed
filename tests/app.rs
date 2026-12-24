@@ -1348,3 +1348,66 @@ async fn public_feed_serves_default_user_without_login() {
     let v: Value = r.json().await.unwrap();
     assert_eq!(v[0]["title"], "Public post");
 }
+
+// Slice E: local embedding clustering, taste ranking, semantic search.
+
+const AI_FEED: &str = r#"<rss><channel>
+<item><title>Rust async runtime patterns for servers</title><link>https://ai.example/1</link><description>Tokio tasks and futures in Rust</description></item>
+<item><title>Async Rust server patterns with Tokio</title><link>https://ai.example/2</link><description>Futures and tasks for Rust servers</description></item>
+<item><title>Go generics compared</title><link>https://ai.example/3</link><description>Type parameters in Go</description></item>
+<item><title>Sourdough baking basics</title><link>https://ai.example/4</link><description>Starter, flour, water, salt</description></item>
+</channel></rss>"#;
+
+async fn ai_user(c: &reqwest::Client, base: &str, name: &str) -> String {
+    let feed = serve_feed(AI_FEED).await;
+    let s = user_with_only(c, base, name, "custom_rss", &feed).await;
+    fetch(c, base, &s).await;
+    s
+}
+
+#[tokio::test]
+async fn clusters_group_similar_stories() {
+    let base = spawn().await;
+    let c = client();
+    let s = ai_user(&c, &base, "ada").await;
+    let v = get_json(&c, &base, &s, "/api/clusters?hours=72").await;
+    let clusters = v["clusters"].as_array().unwrap();
+    assert_eq!(clusters.len(), 1, "{v}");
+    assert_eq!(clusters[0]["items"].as_array().unwrap().len(), 2, "{v}");
+}
+
+#[tokio::test]
+async fn taste_sort_learns_from_saved_items() {
+    let base = spawn().await;
+    let c = client();
+    let s = ai_user(&c, &base, "alan").await;
+    let feed = get_json(&c, &base, &s, "/api/feed?q=sourdough").await;
+    patch_item(&c, &base, &s, &feed[0].clone(), json!({ "saved": true })).await;
+    let taste = get_json(&c, &base, &s, "/api/feed?sort=taste").await;
+    assert_eq!(taste[0]["title"], "Sourdough baking basics", "{taste}");
+}
+
+#[tokio::test]
+async fn semantic_search_matches_related_terms() {
+    let base = spawn().await;
+    let c = client();
+    let s = ai_user(&c, &base, "grace").await;
+    // "rustlang" never appears verbatim; expansion + n-grams should find Rust.
+    let v = get_json(&c, &base, &s, "/api/feed?q=rustlang%20async&mode=semantic").await;
+    assert!(!v.as_array().unwrap().is_empty(), "{v}");
+    assert!(
+        v[0]["title"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("rust"),
+        "{v}"
+    );
+    let bad = c
+        .get(format!("{base}/api/feed?mode=banana"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(bad, 400).await;
+}

@@ -130,7 +130,27 @@ pub struct FeedFilter {
     pub unread_only: bool,
     pub saved_only: bool,
     pub include_hidden: bool,
-    pub sort_by_score: bool,
+    pub sort: FeedSort,
+    /// Rank `query` by embedding similarity instead of substring match.
+    pub semantic: bool,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum FeedSort {
+    #[default]
+    New,
+    Score,
+    /// Rank by similarity to saved/read items.
+    Taste,
+}
+
+fn item_text(i: &ItemRow) -> String {
+    format!(
+        "{} {} {}",
+        i.title,
+        i.description.as_deref().unwrap_or(""),
+        i.body.as_deref().unwrap_or("")
+    )
 }
 
 /// Canonical form for cross-source dedupe: lowercase scheme/host, no
@@ -488,13 +508,15 @@ impl Db {
             params.push(Box::new(source.clone()));
         }
         if let Some(q) = &f.query {
-            let like = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
-            sql.push_str(
-                " AND (i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\' \
+            if !f.semantic {
+                let like = format!("%{}%", q.replace('%', "\\%").replace('_', "\\_"));
+                sql.push_str(
+                    " AND (i.title LIKE ? ESCAPE '\\' OR i.body LIKE ? ESCAPE '\\' \
                  OR i.description LIKE ? ESCAPE '\\' OR i.author LIKE ? ESCAPE '\\')",
-            );
-            for _ in 0..4 {
-                params.push(Box::new(like.clone()));
+                );
+                for _ in 0..4 {
+                    params.push(Box::new(like.clone()));
+                }
             }
         }
         sql.push_str(
@@ -503,7 +525,7 @@ impl Db {
              AND (i.title LIKE '%' || r.pattern || '%' \
              OR i.author LIKE '%' || r.pattern || '%')))",
         );
-        if f.sort_by_score {
+        if f.sort == FeedSort::Score {
             sql.push_str(" ORDER BY i.score DESC NULLS LAST, COALESCE(i.published_at_ts, i.fetched_at) DESC, i.id DESC");
         } else {
             sql.push_str(" ORDER BY COALESCE(i.published_at_ts, i.fetched_at) DESC, i.id DESC");
@@ -516,46 +538,77 @@ impl Db {
         ));
         params.push(Box::new(0i64));
 
-        let conn = self.conn();
-        let mut stmt = conn.prepare(&sql)?;
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-        let rows = stmt.query_map(param_refs.as_slice(), |r| {
-            Ok((
-                ItemRow {
-                    source_id: r.get(0)?,
-                    external_id: r.get(1)?,
-                    title: r.get(2)?,
-                    url: r.get(3)?,
-                    author: r.get(4)?,
-                    body: r.get(5)?,
-                    description: r.get(6)?,
-                    published_at: r.get(7)?,
-                    fetched_at: r.get(8)?,
-                    score: r.get(9)?,
-                    read_at: r.get(10)?,
-                    saved: r.get::<_, Option<i64>>(11)?.is_some(),
-                    hidden: r.get::<_, Option<i64>>(12)?.is_some(),
-                    discussion_url: r.get(13)?,
-                    thumbnail_url: r.get(15)?,
-                    also_in: Vec::new(),
-                },
-                r.get::<_, Option<String>>(14)?,
-            ))
-        })?;
-        let mut seen: std::collections::HashMap<String, usize> = Default::default();
-        let mut out: Vec<ItemRow> = Vec::new();
-        for row in rows {
-            let (item, canonical) = row?;
-            if let Some(key) = canonical.filter(|c| !c.is_empty()) {
-                if let Some(&idx) = seen.get(&key) {
-                    if !out[idx].also_in.contains(&item.source_id) {
-                        out[idx].also_in.push(item.source_id);
+        // Block scope drops the connection lock before taste ranking queries
+        // signal texts through the same mutex.
+        let mut out: Vec<ItemRow> = {
+            let conn = self.conn();
+            let mut stmt = conn.prepare(&sql)?;
+            let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+            let rows = stmt.query_map(param_refs.as_slice(), |r| {
+                Ok((
+                    ItemRow {
+                        source_id: r.get(0)?,
+                        external_id: r.get(1)?,
+                        title: r.get(2)?,
+                        url: r.get(3)?,
+                        author: r.get(4)?,
+                        body: r.get(5)?,
+                        description: r.get(6)?,
+                        published_at: r.get(7)?,
+                        fetched_at: r.get(8)?,
+                        score: r.get(9)?,
+                        read_at: r.get(10)?,
+                        saved: r.get::<_, Option<i64>>(11)?.is_some(),
+                        hidden: r.get::<_, Option<i64>>(12)?.is_some(),
+                        discussion_url: r.get(13)?,
+                        thumbnail_url: r.get(15)?,
+                        also_in: Vec::new(),
+                    },
+                    r.get::<_, Option<String>>(14)?,
+                ))
+            })?;
+            let mut seen: std::collections::HashMap<String, usize> = Default::default();
+            let mut out: Vec<ItemRow> = Vec::new();
+            for row in rows {
+                let (item, canonical) = row?;
+                if let Some(key) = canonical.filter(|c| !c.is_empty()) {
+                    if let Some(&idx) = seen.get(&key) {
+                        if !out[idx].also_in.contains(&item.source_id) {
+                            out[idx].also_in.push(item.source_id);
+                        }
+                        continue;
                     }
-                    continue;
+                    seen.insert(key, out.len());
                 }
-                seen.insert(key, out.len());
+                out.push(item);
             }
-            out.push(item);
+            out
+        };
+        // Embedding ranking (taste / semantic) over the deduped page pool.
+        let rank_vector = if f.semantic {
+            f.query.as_deref().map(crate::embed::embed)
+        } else if f.sort == FeedSort::Taste {
+            let signals: Vec<_> = self
+                .signal_texts(user_id)?
+                .iter()
+                .map(|t| crate::embed::embed(t))
+                .collect();
+            crate::embed::centroid(&signals)
+        } else {
+            None
+        };
+        if let Some(vector) = rank_vector {
+            let mut scored: Vec<(f32, ItemRow)> = out
+                .into_iter()
+                .map(|item| {
+                    let score =
+                        crate::embed::cosine(&vector, &crate::embed::embed(&item_text(&item)));
+                    (score, item)
+                })
+                .filter(|(score, _)| !f.semantic || *score > 0.05)
+                .collect();
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            out = scored.into_iter().map(|(_, item)| item).collect();
         }
         Ok(out.into_iter().skip(f.offset).take(f.limit).collect())
     }
@@ -691,7 +744,7 @@ impl Db {
             user_id,
             &FeedFilter {
                 limit: 500,
-                sort_by_score: true,
+                sort: FeedSort::Score,
                 ..Default::default()
             },
         )?;
@@ -730,6 +783,25 @@ impl Db {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    /// Title+description of saved/read items: the taste signal.
+    pub fn signal_texts(&self, user_id: i64) -> DbResult<Vec<String>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT title, description, body FROM items WHERE user_id=?1 \
+             AND (saved_at IS NOT NULL OR read_at IS NOT NULL) \
+             ORDER BY COALESCE(saved_at, read_at) DESC LIMIT 100",
+        )?;
+        let rows = stmt.query_map(params![user_id], |r| {
+            Ok(format!(
+                "{} {} {}",
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(2)?.unwrap_or_default()
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn record_fetch(&self, user_id: i64, summary: &str) -> DbResult<()> {

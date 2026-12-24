@@ -14,3 +14,4 @@ export type FeedCandidate = Schemas['FeedCandidate'];
 export type PreviewItem = Schemas['PreviewItem'];
 export type Me = Schemas['Me'];
 export type Rule = Schemas['Rule'];
+export type Cluster = Schemas['Cluster'];
