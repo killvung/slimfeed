@@ -112,3 +112,71 @@ pub fn rotate_api_token(db: &Db, user_id: i64) -> DbResult<String> {
 pub fn user_from_api_token(db: &Db, token: &str) -> DbResult<Option<i64>> {
     db.user_from_api_token_hash(&hash_token(token))
 }
+
+/// One dedicated thread for all Argon2 work. Benchmark 2026-12-24: hashing
+/// on Tokio's blocking pool retained a ~19MB allocator arena per thread
+/// (58MB RSS after sequential logins). One thread reuses one arena, and
+/// malloc_trim hands it back after each job. Jobs queue in order.
+#[derive(Clone)]
+pub struct HashWorker {
+    sender: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+}
+
+impl HashWorker {
+    pub fn spawn() -> Self {
+        let (sender, receiver) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        std::thread::Builder::new()
+            .name("password-hash".into())
+            .spawn(move || {
+                while let Ok(job) = receiver.recv() {
+                    job();
+                    trim_allocator();
+                }
+            })
+            .expect("spawn password hash thread");
+        Self { sender }
+    }
+
+    pub async fn run<T, F>(&self, job: F) -> Result<T, AuthError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.sender
+            .send(Box::new(move || {
+                let _ = tx.send(job());
+            }))
+            .map_err(|_| AuthError::Hash("hash worker stopped".into()))?;
+        rx.await
+            .map_err(|_| AuthError::Hash("hash worker stopped".into()))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn trim_allocator() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    // SAFETY: glibc malloc_trim is thread-safe and takes a pad size.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn trim_allocator() {}
+
+#[cfg(test)]
+mod worker_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hash_worker_runs_everything_on_one_thread() {
+        let worker = HashWorker::spawn();
+        let a = worker.run(|| std::thread::current().id()).await.unwrap();
+        let b = worker.run(|| std::thread::current().id()).await.unwrap();
+        assert_eq!(a, b);
+        assert_ne!(a, std::thread::current().id());
+    }
+}
