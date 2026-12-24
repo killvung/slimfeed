@@ -13,6 +13,7 @@ I built this to learn low-level development. My machines do not have much RAM, a
 - Fetch on demand with one button, or on a schedule (every 30 minutes by default). Unchanged sources answer 304 to conditional requests, so scheduled fetches stay cheap.
 - Add your own sources: extra instances of any connector with settings (a second RSS feed, another Lemmy instance), OPML import/export, and feed autodiscovery from a website URL with preview.
 - Per-source fetch health: last success, last error, consecutive failures.
+- Reading state: read/save/hide with keyboard (j/k/o/r/s/h), search, filters, sort by score, pagination, discussion links, cross-source dedupe, and hide rules. Unsaved items are pruned after 90 days by default.
 - One binary. The web UI is built into it.
 - Data is stored in a single SQLite file.
 - No API keys needed for any source.
@@ -83,6 +84,7 @@ Set these environment variables before starting the server.
 | `PORT` | `3000` | Port to listen on. |
 | `ALLOW_PRIVATE_FETCH` | off | Set to `1` to let sources fetch from localhost or private IPs. Only use this on a trusted setup. |
 | `FETCH_INTERVAL_SECS` | `1800` | Scheduled fetch period for all users. `0` disables it. |
+| `RETENTION_DAYS` | `90` | Unsaved items older than this are pruned after a fetch. `0` keeps everything. |
 | `COOKIE_SECURE` | off | Set to `1` when serving over HTTPS. Leave it off for plain http on localhost. |
 | `RUST_LOG` | `slimfeed=info,tower_http=debug` | Log level. |
 
@@ -215,7 +217,10 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | GET | `/api/connectors/export/opml` | Your RSS sources as an OPML subscription list |
 | POST | `/api/discover` | Body: `{"url": "https://blog.example"}`. Returns feed candidates declared by the page. |
 | POST | `/api/discover/preview` | Body: `{"url": "...feed.xml"}`. Returns the first items. |
-| GET | `/api/feed?limit=50` | Newest items first by publication time. Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
+| GET | `/api/feed?limit=50&offset=0&q=rust&unread=true&sort=score` | Newest first by publication time (or `sort=score`). Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
+| PATCH | `/api/items/{source_id}/{external_id}` | Body: `{"read": true, "saved": true, "hidden": true}`. All fields optional. |
+| GET/POST | `/api/rules` | Hide rules matching title or author |
+| DELETE | `/api/rules/{id}` | Delete a rule |
 | POST | `/api/fetch` | Fetch all enabled connectors now |
 | GET | `/api/status` | Item, user and connector counts |
 | GET | `/healthz` | Returns `ok` |

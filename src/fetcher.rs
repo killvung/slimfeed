@@ -133,6 +133,19 @@ pub async fn fetch_all_users(db: &Db, client: &reqwest::Client) -> DbResult<usiz
     Ok(runs)
 }
 
+/// Retention pass after a fetch; 0 days keeps everything.
+pub fn prune(db: &Db, retention_days: u64) {
+    if retention_days == 0 {
+        return;
+    }
+    let cutoff = chrono::Utc::now().timestamp() - (retention_days as i64) * 86_400;
+    match db.prune_items(cutoff) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(pruned = n, retention_days, "retention prune"),
+        Err(e) => tracing::error!(error = %e, "retention prune failed"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,18 +189,5 @@ mod tests {
     #[test]
     fn summary_of_empty_run() {
         assert_eq!(report(&[]).summary(), "no connectors enabled");
-    }
-}
-
-/// Retention pass after a fetch; 0 days keeps everything.
-pub fn prune(db: &Db, retention_days: u64) {
-    if retention_days == 0 {
-        return;
-    }
-    let cutoff = chrono::Utc::now().timestamp() - (retention_days as i64) * 86_400;
-    match db.prune_items(cutoff) {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(pruned = n, retention_days, "retention prune"),
-        Err(e) => tracing::error!(error = %e, "retention prune failed"),
     }
 }
