@@ -41,5 +41,6 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(feed::update_item))
         .routes(routes!(feed::list_rules, feed::create_rule))
         .routes(routes!(feed::delete_rule))
+        .routes(routes!(feed::digest))
         .routes(routes!(feed::fetch))
 }

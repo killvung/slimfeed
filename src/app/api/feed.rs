@@ -2,7 +2,9 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 
-use super::dto::{ErrorBody, FeedItem, FeedQuery, FetchResult, ItemPatch, Rule, RuleCreate};
+use super::dto::{
+    Digest, DigestQuery, ErrorBody, FeedItem, FeedQuery, FetchResult, ItemPatch, Rule, RuleCreate,
+};
 use crate::app::session::ApiUser;
 use crate::app::AppState;
 use crate::db::FeedFilter;
@@ -167,4 +169,26 @@ pub(super) async fn delete_rule(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+#[utoipa::path(
+    get, path = "/api/digest", tag = "feed",
+    params(DigestQuery),
+    responses(
+        (status = 200, description = "Top items from the look-back window", body = Digest),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn digest(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    Query(q): Query<DigestQuery>,
+) -> Result<Json<Digest>, ApiError> {
+    let hours = q.hours.unwrap_or(24).clamp(0, 24 * 30);
+    let now = chrono::Utc::now().timestamp();
+    let items = st.db.digest_items(uid, now - hours * 3600, 10)?;
+    Ok(Json(Digest {
+        generated_at: now,
+        items: items.into_iter().map(FeedItem::from).collect(),
+    }))
 }

@@ -37,6 +37,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../migrations/05_fetch_health.sql")),
         M::up(include_str!("../migrations/06_reading_state.sql")),
         M::up(include_str!("../migrations/07_rules.sql")),
+        M::up(include_str!("../migrations/08_thumbnails.sql")),
     ])
 }
 
@@ -113,6 +114,7 @@ pub struct ItemRow {
     pub saved: bool,
     pub hidden: bool,
     pub discussion_url: Option<String>,
+    pub thumbnail_url: Option<String>,
     /// Other sources carrying the same canonical URL (dedupe).
     pub also_in: Vec<String>,
 }
@@ -413,15 +415,15 @@ impl Db {
                 .map(|ts| ts.min(fetched_at + 3600));
             tx.execute(
                 "INSERT INTO items(user_id, source_id, external_id, title, url, author, body, \
-                 description, published_at, published_at_ts, score, fetched_at, discussion_url, canonical_url) \
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14) \
+                 description, published_at, published_at_ts, score, fetched_at, discussion_url, canonical_url, thumbnail_url) \
+                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15) \
                  ON CONFLICT(user_id, source_id, external_id) DO UPDATE SET \
                  title=excluded.title, url=excluded.url, author=excluded.author, \
                  body=excluded.body, description=excluded.description, \
                  published_at=excluded.published_at, \
                  published_at_ts=excluded.published_at_ts, score=excluded.score, \
                  fetched_at=excluded.fetched_at, discussion_url=excluded.discussion_url, \
-                 canonical_url=excluded.canonical_url",
+                 canonical_url=excluded.canonical_url, thumbnail_url=excluded.thumbnail_url",
                 params![
                     user_id,
                     source_id,
@@ -440,7 +442,8 @@ impl Db {
                     it.score,
                     fetched_at,
                     it.discussion_url,
-                    canonical_url(&it.url)
+                    canonical_url(&it.url),
+                    it.thumbnail_url
                 ],
             )?;
             n += 1;
@@ -463,7 +466,7 @@ impl Db {
         let mut sql = String::from(
             "SELECT i.source_id, i.external_id, i.title, i.url, i.author, i.body, \
              i.description, i.published_at_ts, i.fetched_at, i.score, i.read_at, \
-             i.saved_at, i.hidden_at, i.discussion_url, i.canonical_url \
+             i.saved_at, i.hidden_at, i.discussion_url, i.canonical_url, i.thumbnail_url \
              FROM items i \
              JOIN user_connectors uc \
                ON uc.user_id = i.user_id AND uc.connector_id = i.source_id AND uc.enabled=1 \
@@ -532,6 +535,7 @@ impl Db {
                     saved: r.get::<_, Option<i64>>(11)?.is_some(),
                     hidden: r.get::<_, Option<i64>>(12)?.is_some(),
                     discussion_url: r.get(13)?,
+                    thumbnail_url: r.get(15)?,
                     also_in: Vec::new(),
                 },
                 r.get::<_, Option<String>>(14)?,
@@ -680,6 +684,23 @@ impl Db {
         )?)
     }
 
+    /// Top items fetched since `since` (epoch seconds), best score first.
+    pub fn digest_items(&self, user_id: i64, since: i64, limit: usize) -> DbResult<Vec<ItemRow>> {
+        let items = self.feed_filtered(
+            user_id,
+            &FeedFilter {
+                limit: 500,
+                sort_by_score: true,
+                ..Default::default()
+            },
+        )?;
+        Ok(items
+            .into_iter()
+            .filter(|i| i.fetched_at > since)
+            .take(limit)
+            .collect())
+    }
+
     pub fn record_fetch(&self, user_id: i64, summary: &str) -> DbResult<()> {
         self.conn().execute(
             "INSERT INTO fetch_runs(user_id, started_at, summary) VALUES(?1,?2,?3)",
@@ -761,7 +782,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         let conn = db.conn();
-        assert_eq!(user_version(&conn), 7);
+        assert_eq!(user_version(&conn), 8);
         assert!(has_user_id(&conn));
         assert_eq!(item_count(&conn), 0);
     }
@@ -793,7 +814,7 @@ mod tests {
             db.user_credentials("alice").unwrap().map(|(id, _)| id),
             Some(id)
         );
-        assert_eq!(user_version(&db.conn()), 7);
+        assert_eq!(user_version(&db.conn()), 8);
     }
 
     fn db_with_enabled(connector_id: &str) -> (Db, i64) {
@@ -815,6 +836,7 @@ mod tests {
             published_at: None,
             score: None,
             discussion_url: None,
+            thumbnail_url: None,
         }
     }
 

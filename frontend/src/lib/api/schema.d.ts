@@ -116,6 +116,22 @@ export interface paths {
         patch: operations["update"];
         trace?: never;
     };
+    "/api/digest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["digest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/discover": {
         parameters: {
             query?: never;
@@ -313,6 +329,11 @@ export interface components {
             password: string;
             username: string;
         };
+        Digest: {
+            /** Format: int64 */
+            generated_at: number;
+            items: components["schemas"]["FeedItem"][];
+        };
         DiscoverRequest: {
             url: string;
         };
@@ -360,6 +381,7 @@ export interface components {
              */
             score: number | null;
             source_id: string;
+            thumbnail_url: string | null;
             title: string;
             /** @description Only set for `http(s)` URLs. */
             url: string | null;
@@ -751,6 +773,38 @@ export interface operations {
             };
             /** @description Unknown connector */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    digest: {
+        parameters: {
+            query?: {
+                /** @description Look-back window in hours. Defaults to 24. */
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Top items from the look-back window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Digest"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

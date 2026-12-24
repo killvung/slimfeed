@@ -165,6 +165,19 @@ impl From<crate::db::Rule> for Rule {
     }
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct DigestQuery {
+    /// Look-back window in hours. Defaults to 24.
+    pub hours: Option<i64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Digest {
+    pub generated_at: i64,
+    pub items: Vec<FeedItem>,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FeedItem {
     pub source_id: String,
@@ -199,6 +212,8 @@ pub struct FeedItem {
     pub discussion_url: Option<String>,
     /// Other sources carrying the same story (dedupe).
     pub also_in: Vec<String>,
+    #[schema(required = true)]
+    pub thumbnail_url: Option<String>,
 }
 
 /// Fields left out are unchanged.
@@ -268,6 +283,7 @@ impl From<ItemRow> for FeedItem {
             hidden: i.hidden,
             discussion_url: i.discussion_url.filter(|u| is_web_url(u)),
             also_in: i.also_in,
+            thumbnail_url: i.thumbnail_url.filter(|u| is_web_url(u)),
         }
     }
 }

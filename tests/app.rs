@@ -1210,3 +1210,42 @@ async fn hide_rules_filter_the_feed() {
     let feed = get_json(&c, &base, &s, "/api/feed").await;
     assert_eq!(feed.as_array().unwrap().len(), 3);
 }
+
+// Slice D1: thumbnails and digest.
+
+#[tokio::test]
+async fn feed_exposes_thumbnail_and_digest_picks_top_items() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>
+        <item><title>With thumb</title><link>https://t.example/1</link><media:thumbnail url="https://t.example/thumb.jpg"/></item>
+        <item><title>No thumb</title><link>https://t.example/2</link></item>
+        </channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "yuri", "custom_rss", &feed).await;
+    fetch(&c, &base, &s).await;
+
+    let items = get_json(&c, &base, &s, "/api/feed?q=thumb").await;
+    let with = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "With thumb")
+        .unwrap();
+    assert_eq!(with["thumbnail_url"], "https://t.example/thumb.jpg");
+    let without = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "No thumb")
+        .unwrap();
+    assert_eq!(without["thumbnail_url"], Value::Null);
+
+    let digest = get_json(&c, &base, &s, "/api/digest?hours=24").await;
+    assert!(digest["generated_at"].as_i64().is_some(), "{digest}");
+    assert_eq!(digest["items"].as_array().unwrap().len(), 2);
+    let empty = get_json(&c, &base, &s, "/api/digest?hours=0").await;
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+}
