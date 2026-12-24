@@ -31,8 +31,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(auth::login))
         .routes(routes!(auth::logout))
         .routes(routes!(auth::me))
-        .routes(routes!(connectors::list))
-        .routes(routes!(connectors::update))
+        .routes(routes!(connectors::list, connectors::create))
+        .routes(routes!(connectors::update, connectors::delete))
         .routes(routes!(feed::feed))
         .routes(routes!(feed::fetch))
 }

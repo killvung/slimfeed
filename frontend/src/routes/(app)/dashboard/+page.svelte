@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { api, errorText } from '#lib/api/client.ts';
 	import type { Connector, FeedItem } from '#lib/api/types.ts';
+	import AddConnector from '#lib/components/AddConnector.svelte';
 	import ConnectorCard from '#lib/components/ConnectorCard.svelte';
 	import FeedList from '#lib/components/FeedList.svelte';
 	import FetchButton from '#lib/components/FetchButton.svelte';
@@ -42,8 +43,9 @@
 
 <h2>Your connectors</h2>
 {#each connectors as connector (connector.connector_id)}
-	<ConnectorCard {connector} onupdated={loadFeed} />
+	<ConnectorCard {connector} onupdated={loadFeed} ondeleted={loadConnectors} />
 {/each}
+<AddConnector {connectors} oncreated={loadConnectors} />
 
 <h2>Aggregated feed</h2>
 <FetchButton onfetched={loadFeed} />

@@ -1,9 +1,8 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 
-use crate::connectors::{self, ConnectorDef, FetchError};
+use crate::connectors::{self, FetchError};
 use crate::db::{Db, DbResult};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -45,12 +44,11 @@ impl FetchReport {
 /// records the run.
 pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbResult<FetchReport> {
     let defs = connectors::all();
-    let defmap: HashMap<&str, &ConnectorDef> = defs.iter().map(|d| (d.id, d)).collect();
     let futs = connectors::for_user(db, user_id)?
         .into_iter()
         .filter(|uc| uc.enabled)
         .filter_map(|uc| {
-            let def = *defmap.get(uc.connector_id.as_str())?;
+            let def = connectors::def_for(&defs, &uc)?;
             Some(async move {
                 let fetched = tokio::time::timeout(
                     FETCH_TIMEOUT,

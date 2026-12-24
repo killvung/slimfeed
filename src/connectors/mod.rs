@@ -312,6 +312,33 @@ pub fn for_user(db: &Db, user_id: i64) -> DbResult<Vec<UserConnector>> {
     db.user_connectors(user_id)
 }
 
+/// The registry definition a user row fetches with: its `instance_of` for
+/// user-defined instances, else its own id.
+pub fn def_for<'a>(defs: &'a [ConnectorDef], uc: &UserConnector) -> Option<&'a ConnectorDef> {
+    let id = uc.instance_of.as_deref().unwrap_or(&uc.connector_id);
+    defs.iter().find(|d| d.id == id)
+}
+
+/// A stable, readable id for a new instance: `<base>-<slug(name)>`, with a
+/// numeric suffix when the user already has that id.
+pub fn instance_id(base_id: &str, name: &str, existing: &[String]) -> String {
+    let slug: String = name
+        .to_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let slug = slug.trim_matches('-');
+    let slug = if slug.is_empty() { "instance" } else { slug };
+    let first = format!("{base_id}-{slug}");
+    if !existing.contains(&first) {
+        return first;
+    }
+    (2..)
+        .map(|n| format!("{first}-{n}"))
+        .find(|id| !existing.contains(id))
+        .unwrap()
+}
+
 pub async fn fetch_one(
     client: &reqwest::Client,
     def: &ConnectorDef,

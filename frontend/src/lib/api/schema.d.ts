@@ -61,7 +61,7 @@ export interface paths {
         };
         get: operations["list"];
         put?: never;
-        post?: never;
+        post: operations["create"];
         delete?: never;
         options?: never;
         head?: never;
@@ -78,7 +78,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["delete"];
         options?: never;
         head?: never;
         patch: operations["update"];
@@ -144,6 +144,11 @@ export interface components {
             description: string;
             enabled: boolean;
             engine: string;
+            /**
+             * @description Registry connector this is a user-defined instance of; `null` for
+             *     built-in connectors.
+             */
+            instance_of: string | null;
             name: string;
         };
         /**
@@ -158,6 +163,13 @@ export interface components {
             label: string;
             placeholder: string;
         };
+        /** @description Creates a user-defined instance of a registry connector. */
+        ConnectorCreate: {
+            config: Record<string, unknown>;
+            /** @description Registry connector to instance, e.g. `custom_rss`. */
+            connector_id: string;
+            name: string;
+        };
         ConnectorFetch: {
             connector_id: string;
             error: string | null;
@@ -168,6 +180,8 @@ export interface components {
         ConnectorPatch: {
             config?: Record<string, unknown> | null;
             enabled?: boolean | null;
+            /** @description Rename a user-defined instance. */
+            name?: string | null;
         };
         Credentials: {
             password: string;
@@ -342,12 +356,111 @@ export interface operations {
             };
         };
     };
+    create: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConnectorCreate"];
+            };
+        };
+        responses: {
+            /** @description The created instance */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Connector"];
+                };
+            };
+            /** @description Invalid name or config */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown connector */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Instance id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Instance deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Built-in connectors cannot be deleted */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Unknown connector */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     update: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Connector id */
+                /** @description Connector or instance id */
                 id: string;
             };
             cookie?: never;

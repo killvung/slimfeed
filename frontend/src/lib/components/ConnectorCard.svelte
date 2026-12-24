@@ -6,9 +6,10 @@
 		connector: Connector;
 		api?: Api;
 		onupdated?: (connector: Connector) => void;
+		ondeleted?: (connector: Connector) => void;
 	}
 
-	let { connector, api = defaultApi, onupdated }: Props = $props();
+	let { connector, api = defaultApi, onupdated, ondeleted }: Props = $props();
 
 	let current = $derived(connector);
 	let busy = $state(false);
@@ -59,6 +60,25 @@
 		if (!(await patch({ enabled: input.checked }))) input.checked = current.enabled;
 	}
 
+	async function remove() {
+		busy = true;
+		error = '';
+		try {
+			const { error: failure } = await api.DELETE('/api/connectors/{id}', {
+				params: { path: { id: current.connector_id } }
+			});
+			if (failure) {
+				error = errorText(failure, 'Deleting failed');
+				return;
+			}
+			ondeleted?.(current);
+		} catch {
+			error = 'Network error';
+		} finally {
+			busy = false;
+		}
+	}
+
 	async function saveConfig() {
 		const config: Record<string, string> = {};
 		for (const field of current.config_fields) {
@@ -97,6 +117,9 @@
 	{/each}
 	{#if current.config_fields.length > 0}
 		<button type="button" disabled={busy} onclick={saveConfig}>Save config</button>
+	{/if}
+	{#if current.instance_of !== null}
+		<button type="button" disabled={busy} onclick={remove}>Delete</button>
 	{/if}
 	{#if saved}<span class="meta" role="status">Saved</span>{/if}
 	{#if error}<p class="error" role="alert">{error}</p>{/if}

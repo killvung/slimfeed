@@ -502,3 +502,179 @@ async fn connector_config_is_validated_against_declared_fields() {
     .await;
     assert_error(r, 400).await;
 }
+
+// Slice B1: user-defined connector instances.
+
+async fn post_json(
+    c: &reqwest::Client,
+    base: &str,
+    session: &str,
+    path: &str,
+    body: Value,
+) -> reqwest::Response {
+    c.post(format!("{base}{path}"))
+        .header("cookie", session)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+async fn create_instance(
+    c: &reqwest::Client,
+    base: &str,
+    session: &str,
+    name: &str,
+    url: &str,
+) -> Value {
+    let r = post_json(
+        c,
+        base,
+        session,
+        "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": name, "config": { "url": url } }),
+    )
+    .await;
+    assert_eq!(r.status(), 201, "create instance {name}");
+    r.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn user_can_add_a_second_rss_instance_and_fetch_it() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Instance post</title><link>https://inst.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = register(&c, &base, "ivy").await;
+
+    let created = create_instance(&c, &base, &s, "My Blog", &feed).await;
+    assert_eq!(created["name"], "My Blog");
+    assert_eq!(created["instance_of"], "custom_rss");
+    assert_eq!(created["enabled"], true);
+    let id = created["connector_id"].as_str().unwrap().to_string();
+    assert_ne!(id, "custom_rss");
+
+    // Disable everything else so the fetch only hits the instance.
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    assert!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["connector_id"] == id),
+        "instance missing from list: {v}"
+    );
+    for conn in v.as_array().unwrap() {
+        let cid = conn["connector_id"].as_str().unwrap();
+        if cid != id {
+            patch(&c, &base, &s, cid, json!({ "enabled": false })).await;
+        }
+    }
+    let result = fetch(&c, &base, &s).await;
+    assert_eq!(result["results"][0]["connector_id"], id);
+    assert_eq!(result["results"][0]["inserted"], 1);
+
+    let feed_items = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(feed_items[0]["title"], "Instance post");
+    assert_eq!(feed_items[0]["source_id"], id);
+}
+
+#[tokio::test]
+async fn instance_creation_is_validated() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "judy").await;
+
+    // Unknown base connector.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "nope", "name": "X", "config": {} }),
+    )
+    .await;
+    assert_error(r, 404).await;
+
+    // A connector without settings cannot be instanced.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "hackernews", "name": "HN2", "config": {} }),
+    )
+    .await;
+    assert_error(r, 400).await;
+
+    // Bad config and empty name.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": "X", "config": { "url": "not a url" } }),
+    )
+    .await;
+    assert_error(r, 400).await;
+    let r = post_json(
+        &c, &base, &s, "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": "  ", "config": { "url": "https://x.example/f.xml" } }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn instance_can_be_renamed_disabled_and_deleted() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Doomed</title><link>https://doomed.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = register(&c, &base, "karl").await;
+    let created = create_instance(&c, &base, &s, "Doomed Blog", &feed).await;
+    let id = created["connector_id"].as_str().unwrap().to_string();
+
+    let r = patch(&c, &base, &s, &id, json!({ "name": "Renamed Blog" })).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["name"], "Renamed Blog");
+
+    // Builtins cannot be deleted.
+    let r = c
+        .delete(format!("{base}/api/connectors/custom_rss"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 400).await;
+
+    // Another user cannot delete (or see) the instance.
+    let other = register(&c, &base, "lena").await;
+    let r = c
+        .delete(format!("{base}/api/connectors/{id}"))
+        .header("cookie", &other)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 404).await;
+
+    let r = c
+        .delete(format!("{base}/api/connectors/{id}"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    assert!(
+        !v.as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["connector_id"] == id),
+        "deleted instance still listed: {v}"
+    );
+}

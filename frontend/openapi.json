@@ -142,9 +142,119 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "create",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectorCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The created instance",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Connector"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid name or config",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown connector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/connectors/{id}": {
+      "delete": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Instance id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Instance deleted"
+          },
+          "400": {
+            "description": "Built-in connectors cannot be deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Unknown connector",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "connectors"
@@ -154,7 +264,7 @@
           {
             "name": "id",
             "in": "path",
-            "description": "Connector id",
+            "description": "Connector or instance id",
             "required": true,
             "schema": {
               "type": "string"
@@ -332,7 +442,8 @@
           "description",
           "enabled",
           "config",
-          "config_fields"
+          "config_fields",
+          "instance_of"
         ],
         "properties": {
           "category": {
@@ -358,6 +469,13 @@
           },
           "engine": {
             "type": "string"
+          },
+          "instance_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Registry connector this is a user-defined instance of; `null` for\nbuilt-in connectors."
           },
           "name": {
             "type": "string"
@@ -389,6 +507,27 @@
             "type": "string"
           },
           "placeholder": {
+            "type": "string"
+          }
+        }
+      },
+      "ConnectorCreate": {
+        "type": "object",
+        "description": "Creates a user-defined instance of a registry connector.",
+        "required": [
+          "connector_id",
+          "name",
+          "config"
+        ],
+        "properties": {
+          "config": {
+            "type": "object"
+          },
+          "connector_id": {
+            "type": "string",
+            "description": "Registry connector to instance, e.g. `custom_rss`."
+          },
+          "name": {
             "type": "string"
           }
         }
@@ -435,6 +574,13 @@
               "boolean",
               "null"
             ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Rename a user-defined instance."
           }
         }
       },

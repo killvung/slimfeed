@@ -60,12 +60,28 @@ pub struct Connector {
     #[schema(value_type = Object)]
     pub config: Value,
     pub config_fields: Vec<ConnectorConfigField>,
+    /// Registry connector this is a user-defined instance of; `null` for
+    /// built-in connectors.
+    #[schema(required = true)]
+    pub instance_of: Option<String>,
+}
+
+/// Creates a user-defined instance of a registry connector.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ConnectorCreate {
+    /// Registry connector to instance, e.g. `custom_rss`.
+    pub connector_id: String,
+    pub name: String,
+    #[schema(value_type = Object)]
+    pub config: Value,
 }
 
 /// Fields left out are unchanged.
 #[derive(Debug, Default, Deserialize, ToSchema)]
 pub struct ConnectorPatch {
     pub enabled: Option<bool>,
+    /// Rename a user-defined instance.
+    pub name: Option<String>,
     #[schema(value_type = Option<Object>)]
     pub config: Option<Value>,
 }
