@@ -1249,3 +1249,62 @@ async fn feed_exposes_thumbnail_and_digest_picks_top_items() {
     let empty = get_json(&c, &base, &s, "/api/digest?hours=0").await;
     assert_eq!(empty["items"].as_array().unwrap().len(), 0);
 }
+
+// Slice D2: API token and outbound feed.
+
+#[tokio::test]
+async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
+    let base = spawn().await;
+    let c = client();
+    let s = reading_user(&c, &base, "zoe").await;
+
+    let r = post_json(&c, &base, &s, "/api/token", json!({})).await;
+    assert_eq!(r.status(), 201);
+    let v: Value = r.json().await.unwrap();
+    let token = v["token"].as_str().unwrap().to_string();
+    assert!(token.len() >= 32);
+
+    // Outbound RSS with token query (for feed readers).
+    let r = c
+        .get(format!("{base}/api/feed.xml?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("xml"));
+    let body = r.text().await.unwrap();
+    assert!(body.contains("<rss"), "{body}");
+    assert!(body.contains("Rust async patterns"), "{body}");
+
+    // No token, wrong token: 401.
+    for url in [
+        format!("{base}/api/feed.xml"),
+        format!("{base}/api/feed.xml?token=wrong"),
+    ] {
+        let r = c.get(url).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+    }
+
+    // Bearer auth works on the JSON API.
+    let r = c
+        .get(format!("{base}/api/feed"))
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // Rotating invalidates the old token.
+    let r = post_json(&c, &base, &s, "/api/token", json!({})).await;
+    let v: Value = r.json().await.unwrap();
+    assert_ne!(v["token"].as_str().unwrap(), token);
+    let r = c
+        .get(format!("{base}/api/feed.xml?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}

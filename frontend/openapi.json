@@ -682,6 +682,47 @@
         }
       }
     },
+    "/api/feed.xml": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Outbound RSS of the user's feed, authenticated by API token so feed\nreaders can subscribe. Token as query (readers cannot set headers) or\nBearer.",
+        "operationId": "feed_xml",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RSS 2.0 feed",
+            "content": {
+              "application/rss+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/fetch": {
       "post": {
         "tags": [
@@ -935,10 +976,52 @@
           }
         }
       }
+    },
+    "/api/token": {
+      "post": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "rotate_token",
+        "responses": {
+          "201": {
+            "description": "New API token, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ApiToken": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Shown once; only its hash is stored. Rotating invalidates the old one."
+          }
+        }
+      },
       "Connector": {
         "type": "object",
         "required": [

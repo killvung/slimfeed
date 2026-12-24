@@ -179,6 +179,18 @@ pub struct Digest {
 }
 
 #[derive(Debug, Serialize, ToSchema)]
+pub struct ApiToken {
+    /// Shown once; only its hash is stored. Rotating invalidates the old one.
+    pub token: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct FeedXmlQuery {
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
 pub struct FeedItem {
     pub source_id: String,
     pub external_id: String,

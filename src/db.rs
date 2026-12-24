@@ -38,6 +38,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../migrations/06_reading_state.sql")),
         M::up(include_str!("../migrations/07_rules.sql")),
         M::up(include_str!("../migrations/08_thumbnails.sql")),
+        M::up(include_str!("../migrations/09_api_token.sql")),
     ])
 }
 
@@ -701,6 +702,25 @@ impl Db {
             .collect())
     }
 
+    pub fn set_api_token_hash(&self, user_id: i64, hash: &str) -> DbResult<()> {
+        self.conn().execute(
+            "UPDATE users SET api_token_hash=?1 WHERE id=?2",
+            params![hash, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn user_from_api_token_hash(&self, hash: &str) -> DbResult<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id FROM users WHERE api_token_hash=?1",
+                params![hash],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn record_fetch(&self, user_id: i64, summary: &str) -> DbResult<()> {
         self.conn().execute(
             "INSERT INTO fetch_runs(user_id, started_at, summary) VALUES(?1,?2,?3)",
@@ -782,7 +802,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         let conn = db.conn();
-        assert_eq!(user_version(&conn), 8);
+        assert_eq!(user_version(&conn), 9);
         assert!(has_user_id(&conn));
         assert_eq!(item_count(&conn), 0);
     }
@@ -814,7 +834,7 @@ mod tests {
             db.user_credentials("alice").unwrap().map(|(id, _)| id),
             Some(id)
         );
-        assert_eq!(user_version(&db.conn()), 8);
+        assert_eq!(user_version(&db.conn()), 9);
     }
 
     fn db_with_enabled(connector_id: &str) -> (Db, i64) {

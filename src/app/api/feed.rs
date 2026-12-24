@@ -3,7 +3,8 @@ use axum::extract::{Path, Query, State};
 use axum::Json;
 
 use super::dto::{
-    Digest, DigestQuery, ErrorBody, FeedItem, FeedQuery, FetchResult, ItemPatch, Rule, RuleCreate,
+    ApiToken, Digest, DigestQuery, ErrorBody, FeedItem, FeedQuery, FeedXmlQuery, FetchResult,
+    ItemPatch, Rule, RuleCreate,
 };
 use crate::app::session::ApiUser;
 use crate::app::AppState;
@@ -191,4 +192,76 @@ pub(super) async fn digest(
         generated_at: now,
         items: items.into_iter().map(FeedItem::from).collect(),
     }))
+}
+
+#[utoipa::path(
+    post, path = "/api/token", tag = "feed",
+    responses(
+        (status = 201, description = "New API token, shown once", body = ApiToken),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn rotate_token(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+) -> Result<(axum::http::StatusCode, Json<ApiToken>), ApiError> {
+    let token = crate::auth::rotate_api_token(&st.db, uid)?;
+    Ok((axum::http::StatusCode::CREATED, Json(ApiToken { token })))
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Outbound RSS of the user's feed, authenticated by API token so feed
+/// readers can subscribe. Token as query (readers cannot set headers) or
+/// Bearer.
+#[utoipa::path(
+    get, path = "/api/feed.xml", tag = "feed",
+    params(FeedXmlQuery),
+    responses(
+        (status = 200, description = "RSS 2.0 feed", content_type = "application/rss+xml", body = String),
+        (status = 401, description = "Missing or wrong token", body = ErrorBody),
+    )
+)]
+pub(super) async fn feed_xml(
+    State(st): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<FeedXmlQuery>,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], String), ApiError> {
+    let bearer = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::to_string);
+    let token = q.token.or(bearer).ok_or(ApiError::Unauthorized)?;
+    let uid = crate::auth::user_from_api_token(&st.db, &token)?.ok_or(ApiError::Unauthorized)?;
+    let items = st.db.feed_for_user(uid, 50)?;
+    let mut out = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel><title>slimfeed</title><link>/</link><description>Your slimfeed</description>\n",
+    );
+    for item in items {
+        out.push_str(&format!(
+            "<item><title>{}</title><link>{}</link><guid>{}:{}</guid>{}</item>\n",
+            xml_escape(&item.title),
+            xml_escape(&item.url),
+            xml_escape(&item.source_id),
+            xml_escape(&item.external_id),
+            item.description
+                .as_deref()
+                .map(|d| format!("<description>{}</description>", xml_escape(d)))
+                .unwrap_or_default()
+        ));
+    }
+    out.push_str("</channel></rss>\n");
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/rss+xml; charset=utf-8",
+        )],
+        out,
+    ))
 }

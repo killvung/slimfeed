@@ -98,3 +98,17 @@ pub fn user_from_token(db: &Db, token: &str) -> DbResult<Option<i64>> {
 pub fn end_session(db: &Db, token: &str) -> DbResult<()> {
     db.delete_session_hash(&hash_token(token))
 }
+
+/// Creates (or rotates) the user's API token. Only its hash is stored; the
+/// raw token is returned once.
+pub fn rotate_api_token(db: &Db, user_id: i64) -> DbResult<String> {
+    let mut buf = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut buf);
+    let token = hex::encode(buf);
+    db.set_api_token_hash(user_id, &hash_token(&token))?;
+    Ok(token)
+}
+
+pub fn user_from_api_token(db: &Db, token: &str) -> DbResult<Option<i64>> {
+    db.user_from_api_token_hash(&hash_token(token))
+}
