@@ -1308,3 +1308,43 @@ async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
         .unwrap();
     assert_eq!(r.status(), 401);
 }
+
+// Slice D3: public front page.
+
+#[tokio::test]
+async fn public_feed_serves_default_user_without_login() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("fa-test-{}-{n}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
+    state.default_user = Some("public".to_string());
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let c = client();
+    // Not configured user yet: 404, not a leak.
+    let r = c
+        .get(format!("{base}/api/public/feed"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Public post</title><link>https://p.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "public", "custom_rss", &feed).await;
+    fetch(&c, &base, &s).await;
+
+    let r = c
+        .get(format!("{base}/api/public/feed"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v[0]["title"], "Public post");
+}

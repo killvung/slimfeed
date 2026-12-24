@@ -30,6 +30,7 @@ pub struct AppState {
     /// [`MAX_CONCURRENT_PASSWORD_HASHES`].
     pub password_hash_permits: Arc<tokio::sync::Semaphore>,
     pub retention_days: u64,
+    pub default_user: Option<String>,
 }
 
 impl AppState {
@@ -39,6 +40,7 @@ impl AppState {
             cfg.allow_private_fetch,
             cfg.cookie_secure,
             cfg.retention_days,
+            cfg.default_user.clone(),
         )
     }
 
@@ -51,12 +53,13 @@ impl AppState {
             cfg.allow_private_fetch,
             cfg.cookie_secure,
             cfg.retention_days,
+            cfg.default_user.clone(),
         )
     }
 
     /// Lets connectors fetch loopback/private/link-local URLs. Only for trusted setups.
     pub fn new_allow_private(db_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::build(db_path, true, Config::from_env().cookie_secure, 90)
+        Self::build(db_path, true, Config::from_env().cookie_secure, 90, None)
     }
 
     fn build(
@@ -64,6 +67,7 @@ impl AppState {
         allow_private: bool,
         cookie_secure: bool,
         retention_days: u64,
+        default_user: Option<String>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut builder = reqwest::Client::builder()
             .user_agent("slimfeed/0.1 (local personal feed reader; axum)")
@@ -80,6 +84,7 @@ impl AppState {
                 MAX_CONCURRENT_PASSWORD_HASHES,
             )),
             retention_days,
+            default_user,
         })
     }
 }

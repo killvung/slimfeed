@@ -44,5 +44,6 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(feed::digest))
         .routes(routes!(feed::rotate_token))
         .routes(routes!(feed::feed_xml))
+        .routes(routes!(feed::public_feed))
         .routes(routes!(feed::fetch))
 }

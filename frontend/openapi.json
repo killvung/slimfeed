@@ -852,6 +852,40 @@
         }
       }
     },
+    "/api/public/feed": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Public front page feed: the `DEFAULT_USER` account's items, no login.\n404 when no default user is configured or the account does not exist.",
+        "operationId": "public_feed",
+        "responses": {
+          "200": {
+            "description": "The default user's feed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FeedItem"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No public feed configured",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/rules": {
       "get": {
         "tags": [

@@ -265,3 +265,25 @@ pub(super) async fn feed_xml(
         out,
     ))
 }
+
+/// Public front page feed: the `DEFAULT_USER` account's items, no login.
+/// 404 when no default user is configured or the account does not exist.
+#[utoipa::path(
+    get, path = "/api/public/feed", tag = "feed",
+    responses(
+        (status = 200, description = "The default user's feed", body = Vec<FeedItem>),
+        (status = 404, description = "No public feed configured", body = ErrorBody),
+    )
+)]
+pub(super) async fn public_feed(
+    State(st): State<AppState>,
+) -> Result<Json<Vec<FeedItem>>, ApiError> {
+    let Some(username) = &st.default_user else {
+        return Err(ApiError::NotFound);
+    };
+    let Some(uid) = st.db.user_id_by_name(username)? else {
+        return Err(ApiError::NotFound);
+    };
+    let items = st.db.feed_for_user(uid, 50)?;
+    Ok(Json(items.into_iter().map(FeedItem::from).collect()))
+}

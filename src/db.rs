@@ -721,6 +721,17 @@ impl Db {
             .optional()?)
     }
 
+    pub fn user_id_by_name(&self, username: &str) -> DbResult<Option<i64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT id FROM users WHERE username=?1",
+                params![username],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     pub fn record_fetch(&self, user_id: i64, summary: &str) -> DbResult<()> {
         self.conn().execute(
             "INSERT INTO fetch_runs(user_id, started_at, summary) VALUES(?1,?2,?3)",
