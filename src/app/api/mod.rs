@@ -35,6 +35,8 @@ pub(super) fn router() -> OpenApiRouter<AppState> {
         .routes(routes!(connectors::update, connectors::delete))
         .routes(routes!(connectors::import_opml))
         .routes(routes!(connectors::export_opml))
+        .routes(routes!(connectors::discover))
+        .routes(routes!(connectors::discover_preview))
         .routes(routes!(feed::feed))
         .routes(routes!(feed::fetch))
 }

@@ -4,8 +4,9 @@ use axum::http::StatusCode;
 use axum::Json;
 
 use super::dto::{
-    Connector, ConnectorConfigField, ConnectorCreate, ConnectorPatch, ErrorBody, OpmlImport,
-    OpmlImportResult,
+    Connector, ConnectorConfigField, ConnectorCreate, ConnectorPatch, DiscoverRequest,
+    DiscoverResult, ErrorBody, FeedCandidate, OpmlImport, OpmlImportResult, PreviewItem,
+    PreviewResult,
 };
 use crate::app::session::ApiUser;
 use crate::app::AppState;
@@ -309,4 +310,83 @@ pub(super) async fn export_opml(
         )],
         crate::opml::render_opml(&entries),
     ))
+}
+
+fn validate_discover_url(url: &str) -> Result<String, ApiError> {
+    let url = url.trim();
+    let parsed = reqwest::Url::parse(url)
+        .map_err(|_| ApiError::BadRequest("url must be a valid URL".into()))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(ApiError::BadRequest("url must be an http(s) URL".into()));
+    }
+    Ok(url.to_string())
+}
+
+#[utoipa::path(
+    post, path = "/api/discover", tag = "connectors",
+    request_body = DiscoverRequest,
+    responses(
+        (status = 200, description = "Feed candidates declared by the page (or the URL itself)", body = DiscoverResult),
+        (status = 400, description = "Invalid URL", body = ErrorBody),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 502, description = "Upstream fetch failed", body = ErrorBody),
+    )
+)]
+pub(super) async fn discover(
+    State(st): State<AppState>,
+    ApiUser(_uid): ApiUser,
+    body: Result<Json<DiscoverRequest>, JsonRejection>,
+) -> Result<Json<DiscoverResult>, ApiError> {
+    let Json(body) = body?;
+    let url = validate_discover_url(&body.url)?;
+    let text = crate::net::get_text(&st.client, &url)
+        .await
+        .map_err(|e| ApiError::BadGateway(e.to_string()))?;
+    let candidates = if crate::discover::is_feed_body(&text) {
+        vec![FeedCandidate {
+            url: url.clone(),
+            title: None,
+            kind: crate::discover::feed_kind(&text).to_string(),
+        }]
+    } else {
+        crate::discover::parse_feed_links(&text, &url)
+            .into_iter()
+            .map(|c| FeedCandidate {
+                url: c.url,
+                title: c.title,
+                kind: c.kind.to_string(),
+            })
+            .collect()
+    };
+    Ok(Json(DiscoverResult { candidates }))
+}
+
+#[utoipa::path(
+    post, path = "/api/discover/preview", tag = "connectors",
+    request_body = DiscoverRequest,
+    responses(
+        (status = 200, description = "First items of the feed", body = PreviewResult),
+        (status = 400, description = "Invalid URL", body = ErrorBody),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 502, description = "Upstream fetch failed", body = ErrorBody),
+    )
+)]
+pub(super) async fn discover_preview(
+    State(st): State<AppState>,
+    ApiUser(_uid): ApiUser,
+    body: Result<Json<DiscoverRequest>, JsonRejection>,
+) -> Result<Json<PreviewResult>, ApiError> {
+    let Json(body) = body?;
+    let url = validate_discover_url(&body.url)?;
+    let text = crate::net::get_text(&st.client, &url)
+        .await
+        .map_err(|e| ApiError::BadGateway(e.to_string()))?;
+    let items = crate::parsers::parse_feed_xml(&text, 5)
+        .into_iter()
+        .map(|i| PreviewItem {
+            title: i.title,
+            url: (!i.url.is_empty()).then_some(i.url),
+        })
+        .collect();
+    Ok(Json(PreviewResult { items }))
 }

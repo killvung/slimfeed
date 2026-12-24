@@ -110,6 +110,37 @@ pub struct OpmlImportResult {
     pub invalid: usize,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct DiscoverRequest {
+    pub url: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct FeedCandidate {
+    pub url: String,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    /// `rss` or `atom`.
+    pub kind: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct DiscoverResult {
+    pub candidates: Vec<FeedCandidate>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PreviewItem {
+    pub title: String,
+    #[schema(required = true)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct PreviewResult {
+    pub items: Vec<PreviewItem>,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FeedItem {
     pub source_id: String,

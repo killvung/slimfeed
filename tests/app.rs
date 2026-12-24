@@ -896,3 +896,87 @@ async fn failed_fetch_records_error_and_success_resets_it() {
     assert_eq!(conn["last_error"], Value::Null);
     assert!(conn["last_success_at"].as_i64().is_some());
 }
+
+// Slice B4: feed autodiscovery with preview.
+
+async fn serve_site() -> String {
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                axum::response::Html(
+                    r#"<!doctype html><html><head><title>Blog</title>
+                    <link rel="stylesheet" href="/style.css">
+                    <link rel="alternate" type="application/rss+xml" title="Blog RSS" href="/feed.xml">
+                    <link rel="alternate" type="application/atom+xml" href="https://feeds.example.com/blog.atom">
+                    </head><body>hi</body></html>"#,
+                )
+            }),
+        )
+        .route(
+            "/feed.xml",
+            axum::routing::get(|| async {
+                "<rss><channel><title>Blog</title><item><title>First</title><link>https://b.example/1</link></item><item><title>Second</title><link>https://b.example/2</link></item></channel></rss>"
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn discover_finds_feed_links_on_a_page() {
+    let base = spawn().await;
+    let c = client();
+    let site = serve_site().await;
+    let s = register(&c, &base, "ruth").await;
+
+    let r = post_json(&c, &base, &s, "/api/discover", json!({ "url": site })).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    let candidates = v["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 2, "{v}");
+    assert_eq!(candidates[0]["url"], format!("{site}/feed.xml"));
+    assert_eq!(candidates[0]["title"], "Blog RSS");
+    assert_eq!(candidates[0]["kind"], "rss");
+    assert_eq!(candidates[1]["url"], "https://feeds.example.com/blog.atom");
+    assert_eq!(candidates[1]["kind"], "atom");
+}
+
+#[tokio::test]
+async fn discover_recognizes_a_direct_feed_url_and_previews_it() {
+    let base = spawn().await;
+    let c = client();
+    let site = serve_site().await;
+    let s = register(&c, &base, "sam").await;
+    let feed = format!("{site}/feed.xml");
+
+    let r = post_json(&c, &base, &s, "/api/discover", json!({ "url": feed })).await;
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["candidates"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["candidates"][0]["url"], feed);
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/discover/preview",
+        json!({ "url": feed }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["items"][0]["title"], "First");
+    assert_eq!(v["items"][1]["url"], "https://b.example/2");
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/discover",
+        json!({ "url": "not a url" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}

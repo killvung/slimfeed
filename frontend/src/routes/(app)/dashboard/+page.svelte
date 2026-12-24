@@ -6,6 +6,7 @@
 	import AddConnector from '#lib/components/AddConnector.svelte';
 	import ConnectorCard from '#lib/components/ConnectorCard.svelte';
 	import FeedList from '#lib/components/FeedList.svelte';
+	import DiscoverPanel from '#lib/components/DiscoverPanel.svelte';
 	import FetchButton from '#lib/components/FetchButton.svelte';
 	import OpmlPanel from '#lib/components/OpmlPanel.svelte';
 	import { session } from '#lib/session.svelte.ts';
@@ -48,6 +49,7 @@
 {/each}
 <AddConnector {connectors} oncreated={loadConnectors} />
 <OpmlPanel onimported={loadConnectors} />
+<DiscoverPanel onadded={loadConnectors} />
 
 <h2>Aggregated feed</h2>
 <FetchButton onfetched={loadFeed} />

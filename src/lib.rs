@@ -3,6 +3,7 @@ pub mod auth;
 pub mod config;
 pub mod connectors;
 pub mod db;
+pub mod discover;
 pub mod error;
 pub mod fetcher;
 pub mod net;
