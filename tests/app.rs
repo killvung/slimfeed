@@ -1120,3 +1120,93 @@ async fn feed_exposes_discussion_url() {
     let feed = get_json(&c, &base, &s, "/api/feed?q=async").await;
     assert_eq!(feed[0]["discussion_url"], "https://r.example/1/discuss");
 }
+
+// Slice C2: dedupe, rules, retention.
+
+#[tokio::test]
+async fn same_story_from_two_sources_collapses() {
+    let base = spawn().await;
+    let c = client();
+    let feed_a = serve_feed(
+        r#"<rss><channel><item><title>Big story</title><link>https://news.example/story?utm_source=rss</link></item></channel></rss>"#,
+    )
+    .await;
+    let feed_b = serve_feed(
+        r#"<rss><channel><item><title>Big story (mirror)</title><link>https://news.example/story/</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = register(&c, &base, "will").await;
+    let a = create_instance(&c, &base, &s, "Feed A", &feed_a).await;
+    let b = create_instance(&c, &base, &s, "Feed B", &feed_b).await;
+    let (a_id, b_id) = (
+        a["connector_id"].as_str().unwrap().to_string(),
+        b["connector_id"].as_str().unwrap().to_string(),
+    );
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    for conn in v.as_array().unwrap() {
+        let cid = conn["connector_id"].as_str().unwrap();
+        if cid != a_id && cid != b_id {
+            patch(&c, &base, &s, cid, json!({ "enabled": false })).await;
+        }
+    }
+    fetch(&c, &base, &s).await;
+    let feed = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(feed.as_array().unwrap().len(), 1, "{feed}");
+    let also = feed[0]["also_in"].as_array().unwrap();
+    assert_eq!(also.len(), 1, "{feed}");
+}
+
+#[tokio::test]
+async fn hide_rules_filter_the_feed() {
+    let base = spawn().await;
+    let c = client();
+    let s = reading_user(&c, &base, "xena").await;
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/rules",
+        json!({ "pattern": "generics", "action": "hide" }),
+    )
+    .await;
+    assert_eq!(r.status(), 201);
+    let rule: Value = r.json().await.unwrap();
+    let rule_id = rule["id"].as_i64().unwrap();
+
+    let feed = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(feed.as_array().unwrap().len(), 2, "{feed}");
+
+    let rules = get_json(&c, &base, &s, "/api/rules").await;
+    assert_eq!(rules.as_array().unwrap().len(), 1);
+
+    // Saved items survive hide rules.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/rules",
+        json!({ "pattern": "", "action": "hide" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/rules",
+        json!({ "pattern": "x", "action": "explode" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+
+    let r = c
+        .delete(format!("{base}/api/rules/{rule_id}"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 204);
+    let feed = get_json(&c, &base, &s, "/api/feed").await;
+    assert_eq!(feed.as_array().unwrap().len(), 3);
+}

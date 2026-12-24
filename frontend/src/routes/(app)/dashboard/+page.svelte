@@ -9,6 +9,7 @@
 	import DiscoverPanel from '#lib/components/DiscoverPanel.svelte';
 	import FetchButton from '#lib/components/FetchButton.svelte';
 	import OpmlPanel from '#lib/components/OpmlPanel.svelte';
+	import RulesPanel from '#lib/components/RulesPanel.svelte';
 	import { session } from '#lib/session.svelte.ts';
 
 	let connectors = $state<Connector[]>([]);
@@ -66,6 +67,7 @@
 <AddConnector {connectors} oncreated={loadConnectors} />
 <OpmlPanel onimported={loadConnectors} />
 <DiscoverPanel onadded={loadConnectors} />
+<RulesPanel onchanged={() => loadFeed()} />
 
 <h2>Aggregated feed</h2>
 <FetchButton onfetched={() => loadFeed()} />

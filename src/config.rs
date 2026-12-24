@@ -15,6 +15,9 @@ pub struct Config {
     /// `FETCH_INTERVAL_SECS`: scheduled fetch period for all users.
     /// Default 1800 (30 minutes); 0 disables scheduled fetching.
     pub fetch_interval_secs: u64,
+    /// `RETENTION_DAYS`: unsaved items older than this are pruned after a
+    /// fetch. Default 90; 0 keeps everything.
+    pub retention_days: u64,
 }
 
 impl Config {
@@ -29,6 +32,10 @@ impl Config {
             allow_private_fetch: flag("ALLOW_PRIVATE_FETCH"),
             cookie_secure: flag("COOKIE_SECURE"),
             fetch_interval_secs: parse_fetch_interval(env::var("FETCH_INTERVAL_SECS").ok()),
+            retention_days: env::var("RETENTION_DAYS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(90),
         }
     }
 }

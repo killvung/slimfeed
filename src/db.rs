@@ -36,6 +36,7 @@ fn migrations() -> Migrations<'static> {
         M::up(include_str!("../migrations/04_connector_instances.sql")),
         M::up(include_str!("../migrations/05_fetch_health.sql")),
         M::up(include_str!("../migrations/06_reading_state.sql")),
+        M::up(include_str!("../migrations/07_rules.sql")),
     ])
 }
 
@@ -72,6 +73,12 @@ fn create_items_index(tx: &Transaction) -> HookResult {
 
 pub struct Db {
     conn: Mutex<Connection>,
+}
+
+pub struct Rule {
+    pub id: i64,
+    pub pattern: String,
+    pub action: String,
 }
 
 pub struct UserConnector {
@@ -486,6 +493,12 @@ impl Db {
                 params.push(Box::new(like.clone()));
             }
         }
+        sql.push_str(
+            " AND (i.saved_at IS NOT NULL OR NOT EXISTS (SELECT 1 FROM user_rules r \
+             WHERE r.user_id=i.user_id AND r.action='hide' \
+             AND (i.title LIKE '%' || r.pattern || '%' \
+             OR i.author LIKE '%' || r.pattern || '%')))",
+        );
         if f.sort_by_score {
             sql.push_str(" ORDER BY i.score DESC NULLS LAST, COALESCE(i.published_at_ts, i.fetched_at) DESC, i.id DESC");
         } else {
@@ -625,6 +638,48 @@ impl Db {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
+    pub fn create_rule(&self, user_id: i64, pattern: &str, action: &str) -> DbResult<Rule> {
+        let conn = self.conn();
+        conn.execute(
+            "INSERT INTO user_rules(user_id, pattern, action, created_at) VALUES(?1,?2,?3,?4)",
+            params![user_id, pattern, action, now()],
+        )?;
+        Ok(Rule {
+            id: conn.last_insert_rowid(),
+            pattern: pattern.to_string(),
+            action: action.to_string(),
+        })
+    }
+
+    pub fn rules_for_user(&self, user_id: i64) -> DbResult<Vec<Rule>> {
+        let conn = self.conn();
+        let mut stmt = conn
+            .prepare("SELECT id, pattern, action FROM user_rules WHERE user_id=?1 ORDER BY id")?;
+        let rows = stmt.query_map(params![user_id], |r| {
+            Ok(Rule {
+                id: r.get(0)?,
+                pattern: r.get(1)?,
+                action: r.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delete_rule(&self, user_id: i64, id: i64) -> DbResult<bool> {
+        Ok(self.conn().execute(
+            "DELETE FROM user_rules WHERE user_id=?1 AND id=?2",
+            params![user_id, id],
+        )? > 0)
+    }
+
+    /// Retention: drop unsaved items fetched before `cutoff` (epoch seconds).
+    pub fn prune_items(&self, cutoff: i64) -> DbResult<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM items WHERE fetched_at < ?1 AND saved_at IS NULL",
+            params![cutoff],
+        )?)
+    }
+
     pub fn record_fetch(&self, user_id: i64, summary: &str) -> DbResult<()> {
         self.conn().execute(
             "INSERT INTO fetch_runs(user_id, started_at, summary) VALUES(?1,?2,?3)",
@@ -706,7 +761,7 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         let conn = db.conn();
-        assert_eq!(user_version(&conn), 6);
+        assert_eq!(user_version(&conn), 7);
         assert!(has_user_id(&conn));
         assert_eq!(item_count(&conn), 0);
     }
@@ -738,7 +793,7 @@ mod tests {
             db.user_credentials("alice").unwrap().map(|(id, _)| id),
             Some(id)
         );
-        assert_eq!(user_version(&db.conn()), 6);
+        assert_eq!(user_version(&db.conn()), 7);
     }
 
     fn db_with_enabled(connector_id: &str) -> (Db, i64) {
@@ -774,6 +829,21 @@ mod tests {
         let rows = db.feed_for_user(uid, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].description.as_deref(), Some("updated"));
+    }
+
+    #[test]
+    fn prune_removes_old_unsaved_items_only() {
+        let (db, uid) = db_with_enabled("hn");
+        db.upsert_items(uid, "hn", &[draft_with_description(None)])
+            .unwrap();
+        // Everything is older than a future cutoff; unsaved goes.
+        assert_eq!(db.prune_items(i64::MAX).unwrap(), 1);
+        db.upsert_items(uid, "hn", &[draft_with_description(None)])
+            .unwrap();
+        db.set_item_state(uid, "hn", "1", None, Some(true), None)
+            .unwrap();
+        assert_eq!(db.prune_items(i64::MAX).unwrap(), 0);
+        assert_eq!(db.feed_for_user(uid, 10).unwrap().len(), 1);
     }
 
     #[test]

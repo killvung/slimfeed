@@ -2,7 +2,7 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 
-use super::dto::{ErrorBody, FeedItem, FeedQuery, FetchResult, ItemPatch};
+use super::dto::{ErrorBody, FeedItem, FeedQuery, FetchResult, ItemPatch, Rule, RuleCreate};
 use crate::app::session::ApiUser;
 use crate::app::AppState;
 use crate::db::FeedFilter;
@@ -96,5 +96,75 @@ pub(super) async fn fetch(
     ApiUser(uid): ApiUser,
 ) -> Result<Json<FetchResult>, ApiError> {
     let report = fetcher::fetch_all(&st.db, &st.client, uid).await?;
+    fetcher::prune(&st.db, st.retention_days);
     Ok(Json(report.into()))
+}
+
+#[utoipa::path(
+    get, path = "/api/rules", tag = "feed",
+    responses(
+        (status = 200, body = Vec<Rule>),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn list_rules(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+) -> Result<Json<Vec<Rule>>, ApiError> {
+    Ok(Json(
+        st.db
+            .rules_for_user(uid)?
+            .into_iter()
+            .map(Rule::from)
+            .collect(),
+    ))
+}
+
+#[utoipa::path(
+    post, path = "/api/rules", tag = "feed",
+    request_body = RuleCreate,
+    responses(
+        (status = 201, description = "The created rule", body = Rule),
+        (status = 400, description = "Invalid pattern or action", body = ErrorBody),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn create_rule(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    body: Result<Json<RuleCreate>, JsonRejection>,
+) -> Result<(axum::http::StatusCode, Json<Rule>), ApiError> {
+    let Json(body) = body?;
+    let pattern = body.pattern.trim();
+    if pattern.is_empty() || pattern.chars().count() > 200 {
+        return Err(ApiError::BadRequest(
+            "pattern must be 1 to 200 characters".into(),
+        ));
+    }
+    if body.action != "hide" {
+        return Err(ApiError::BadRequest("only the hide action exists".into()));
+    }
+    let rule = st.db.create_rule(uid, pattern, &body.action)?;
+    Ok((axum::http::StatusCode::CREATED, Json(Rule::from(rule))))
+}
+
+#[utoipa::path(
+    delete, path = "/api/rules/{id}", tag = "feed",
+    params(("id" = i64, Path, description = "Rule id")),
+    responses(
+        (status = 204, description = "Rule deleted"),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 404, description = "Unknown rule", body = ErrorBody),
+    )
+)]
+pub(super) async fn delete_rule(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    Path(id): Path<i64>,
+) -> Result<axum::http::StatusCode, ApiError> {
+    if st.db.delete_rule(uid, id)? {
+        Ok(axum::http::StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::NotFound)
+    }
 }

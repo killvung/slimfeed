@@ -141,6 +141,30 @@ pub struct PreviewResult {
     pub items: Vec<PreviewItem>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct RuleCreate {
+    pub pattern: String,
+    /// Only `hide` for now.
+    pub action: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct Rule {
+    pub id: i64,
+    pub pattern: String,
+    pub action: String,
+}
+
+impl From<crate::db::Rule> for Rule {
+    fn from(r: crate::db::Rule) -> Self {
+        Self {
+            id: r.id,
+            pattern: r.pattern,
+            action: r.action,
+        }
+    }
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FeedItem {
     pub source_id: String,
