@@ -1,6 +1,14 @@
 /* Snug Rounded theme: warm cream, sage/blush pastels, pillow corners.
    Chosen from the cozy variants prototype (2026-12-24). Tokens only,
    no UI library: every component styles through these variables. */
+@font-face {
+	font-family: 'Nunito';
+	src: url('/fonts/nunito-var-latin.woff2') format('woff2');
+	font-weight: 200 1000;
+	font-style: normal;
+	font-display: swap;
+}
+
 :root {
 	color-scheme: light;
 	--bg: #fff8f0;
@@ -42,9 +50,8 @@ body {
 	background: var(--bg);
 	color: var(--fg);
 	font-family:
-		ui-rounded,
 		'Nunito',
-		'Quicksand',
+		ui-rounded,
 		system-ui,
 		-apple-system,
 		'Segoe UI',
