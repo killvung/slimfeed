@@ -1210,3 +1210,141 @@ async fn hide_rules_filter_the_feed() {
     let feed = get_json(&c, &base, &s, "/api/feed").await;
     assert_eq!(feed.as_array().unwrap().len(), 3);
 }
+
+// Slice D1: thumbnails and digest.
+
+#[tokio::test]
+async fn feed_exposes_thumbnail_and_digest_picks_top_items() {
+    let base = spawn().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss xmlns:media="http://search.yahoo.com/mrss/"><channel>
+        <item><title>With thumb</title><link>https://t.example/1</link><media:thumbnail url="https://t.example/thumb.jpg"/></item>
+        <item><title>No thumb</title><link>https://t.example/2</link></item>
+        </channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "yuri", "custom_rss", &feed).await;
+    fetch(&c, &base, &s).await;
+
+    let items = get_json(&c, &base, &s, "/api/feed?q=thumb").await;
+    let with = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "With thumb")
+        .unwrap();
+    assert_eq!(with["thumbnail_url"], "https://t.example/thumb.jpg");
+    let without = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["title"] == "No thumb")
+        .unwrap();
+    assert_eq!(without["thumbnail_url"], Value::Null);
+
+    let digest = get_json(&c, &base, &s, "/api/digest?hours=24").await;
+    assert!(digest["generated_at"].as_i64().is_some(), "{digest}");
+    assert_eq!(digest["items"].as_array().unwrap().len(), 2);
+    let empty = get_json(&c, &base, &s, "/api/digest?hours=0").await;
+    assert_eq!(empty["items"].as_array().unwrap().len(), 0);
+}
+
+// Slice D2: API token and outbound feed.
+
+#[tokio::test]
+async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
+    let base = spawn().await;
+    let c = client();
+    let s = reading_user(&c, &base, "zoe").await;
+
+    let r = post_json(&c, &base, &s, "/api/token", json!({})).await;
+    assert_eq!(r.status(), 201);
+    let v: Value = r.json().await.unwrap();
+    let token = v["token"].as_str().unwrap().to_string();
+    assert!(token.len() >= 32);
+
+    // Outbound RSS with token query (for feed readers).
+    let r = c
+        .get(format!("{base}/api/feed.xml?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("xml"));
+    let body = r.text().await.unwrap();
+    assert!(body.contains("<rss"), "{body}");
+    assert!(body.contains("Rust async patterns"), "{body}");
+
+    // No token, wrong token: 401.
+    for url in [
+        format!("{base}/api/feed.xml"),
+        format!("{base}/api/feed.xml?token=wrong"),
+    ] {
+        let r = c.get(url).send().await.unwrap();
+        assert_eq!(r.status(), 401);
+    }
+
+    // Bearer auth works on the JSON API.
+    let r = c
+        .get(format!("{base}/api/feed"))
+        .header("authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+
+    // Rotating invalidates the old token.
+    let r = post_json(&c, &base, &s, "/api/token", json!({})).await;
+    let v: Value = r.json().await.unwrap();
+    assert_ne!(v["token"].as_str().unwrap(), token);
+    let r = c
+        .get(format!("{base}/api/feed.xml?token={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 401);
+}
+
+// Slice D3: public front page.
+
+#[tokio::test]
+async fn public_feed_serves_default_user_without_login() {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("fa-test-{}-{n}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
+    state.default_user = Some("public".to_string());
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let c = client();
+    // Not configured user yet: 404, not a leak.
+    let r = c
+        .get(format!("{base}/api/public/feed"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 404);
+
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Public post</title><link>https://p.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "public", "custom_rss", &feed).await;
+    fetch(&c, &base, &s).await;
+
+    let r = c
+        .get(format!("{base}/api/public/feed"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v[0]["title"], "Public post");
+}

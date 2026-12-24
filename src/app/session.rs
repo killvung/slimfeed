@@ -20,10 +20,18 @@ pub(super) fn session_token(headers: &HeaderMap) -> Option<String> {
 }
 
 pub(super) fn current_user(state: &AppState, headers: &HeaderMap) -> DbResult<Option<i64>> {
-    match session_token(headers) {
-        Some(t) => crate::auth::user_from_token(&state.db, &t),
-        None => Ok(None),
+    if let Some(t) = session_token(headers) {
+        return crate::auth::user_from_token(&state.db, &t);
     }
+    // API token for non-browser clients: Authorization: Bearer <token>
+    if let Some(token) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        return crate::auth::user_from_api_token(&state.db, token.trim());
+    }
+    Ok(None)
 }
 
 pub(super) fn cookie_header(token: &str, secure: bool) -> String {

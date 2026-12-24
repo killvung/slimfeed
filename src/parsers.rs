@@ -14,6 +14,7 @@ pub struct ItemDraft {
     /// Where the discussion lives when it differs from `url` (HN item page,
     /// Lemmy post, RSS comments link).
     pub discussion_url: Option<String>,
+    pub thumbnail_url: Option<String>,
 }
 
 fn s(v: &Value, key: &str) -> Option<String> {
@@ -166,6 +167,7 @@ fn draft(id: String, title: String, url: String) -> ItemDraft {
         published_at: None,
         score: None,
         discussion_url: None,
+        thumbnail_url: None,
     }
 }
 
@@ -225,6 +227,7 @@ pub fn parse_lemmy(v: &Value, limit: usize) -> Vec<ItemDraft> {
                     .unwrap_or_default(),
             );
             d.discussion_url = nonempty(s(post, "ap_id")).filter(|u| *u != d.url);
+            d.thumbnail_url = nonempty(s(post, "thumbnail_url"));
             d.body = nonempty(s(post, "body"));
             d.description = nonempty(s(post, "embed_description"));
             d.published_at = nonempty(s(post, "published"));
@@ -266,6 +269,10 @@ pub fn parse_mastodon(v: &Value, limit: usize) -> Vec<ItemDraft> {
                 .filter(|t| !t.is_empty());
             d.published_at = nonempty(s(p, "created_at"));
             d.score = i(p, "favourites_count");
+            d.thumbnail_url = p
+                .pointer("/media_attachments/0/preview_url")
+                .and_then(|x| x.as_str())
+                .map(String::from);
             out.push(d);
         }
     }
@@ -369,6 +376,7 @@ pub fn parse_devto(v: &Value, limit: usize) -> Vec<ItemDraft> {
             d.description = nonempty(s(p, "description"));
             d.published_at = nonempty(s(p, "published_at"));
             d.score = i(p, "positive_reactions_count");
+            d.thumbnail_url = nonempty(s(p, "cover_image"));
             out.push(d);
         }
     }
@@ -561,6 +569,9 @@ pub fn parse_reddit(v: &Value, limit: usize) -> Vec<ItemDraft> {
             d.author = nonempty(s(p, "author"));
             d.body = nonempty(s(p, "selftext"));
             d.score = i(p, "score");
+            d.thumbnail_url = nonempty(s(p, "thumbnail")).filter(|u| u.starts_with("http"));
+            d.discussion_url =
+                nonempty(s(p, "permalink")).map(|path| format!("https://www.reddit.com{path}"));
             out.push(d);
         }
     }
@@ -589,6 +600,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
         description: String,
         date: String,
         comments: String,
+        thumbnail: String,
     }
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
@@ -616,10 +628,32 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                         }
                     }
                 }
+                if name == "thumbnail" || name == "enclosure" {
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == b"url" {
+                            if let Some(f) = cur.as_mut() {
+                                if f.thumbnail.is_empty() {
+                                    f.thumbnail = String::from_utf8_lossy(&a.value).to_string();
+                                }
+                            }
+                        }
+                    }
+                }
                 buf.clear();
             }
             Ok(Event::Empty(e)) => {
                 let name = local(&String::from_utf8_lossy(e.name().as_ref()));
+                if name == "thumbnail" || name == "enclosure" {
+                    for a in e.attributes().flatten() {
+                        if a.key.as_ref() == b"url" {
+                            if let Some(f) = cur.as_mut() {
+                                if f.thumbnail.is_empty() {
+                                    f.thumbnail = String::from_utf8_lossy(&a.value).to_string();
+                                }
+                            }
+                        }
+                    }
+                }
                 if name == "link" {
                     for a in e.attributes().flatten() {
                         if a.key.as_ref() == b"href" {
@@ -687,6 +721,7 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
                                 published_at: nonempty(Some(f.date)),
                                 score: None,
                                 discussion_url: nonempty(Some(f.comments)),
+                                thumbnail_url: nonempty(Some(f.thumbnail)),
                             });
                         }
                     }

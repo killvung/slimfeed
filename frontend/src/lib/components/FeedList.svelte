@@ -83,6 +83,9 @@
 			<strong>{item.title}</strong>
 		{/if}
 		<div class="meta">{meta(item)}</div>
+		{#if isWebUrl(item.thumbnail_url)}
+			<img src={item.thumbnail_url} alt={item.title} loading="lazy" width="160" />
+		{/if}
 		{#if item.description}
 			<p class="description">{item.description}</p>
 		{/if}

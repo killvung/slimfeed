@@ -23,6 +23,7 @@ function item(overrides: Partial<FeedItem>): FeedItem {
 		hidden: false,
 		discussion_url: null,
 		also_in: [],
+		thumbnail_url: null,
 		...overrides
 	};
 }
@@ -154,5 +155,14 @@ describe('FeedList reading actions', () => {
 		await fireEvent.keyDown(window, { key: 's' });
 		await waitFor(() => expect(backend.calls).toHaveLength(1));
 		expect(backend.calls[0].path).toBe('/api/items/hackernews/2');
+	});
+});
+
+describe('FeedList thumbnails', () => {
+	it('shows a thumbnail when present', () => {
+		render(FeedList, {
+			items: [item({ title: 'Pic', thumbnail_url: 'https://t.example/thumb.jpg' })]
+		});
+		expect(screen.getByRole('img')).toHaveAttribute('src', 'https://t.example/thumb.jpg');
 	});
 });

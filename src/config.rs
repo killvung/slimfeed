@@ -18,6 +18,9 @@ pub struct Config {
     /// `RETENTION_DAYS`: unsaved items older than this are pruned after a
     /// fetch. Default 90; 0 keeps everything.
     pub retention_days: u64,
+    /// `DEFAULT_USER`: username whose feed is public at `/api/public/feed`
+    /// and on the front page. Unset disables the public page.
+    pub default_user: Option<String>,
 }
 
 impl Config {
@@ -36,6 +39,9 @@ impl Config {
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(90),
+            default_user: env::var("DEFAULT_USER")
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
         }
     }
 }

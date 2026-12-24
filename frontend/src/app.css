@@ -1,4 +1,22 @@
+:root {
+	color-scheme: light;
+	--bg: #ffffff;
+	--fg: #111111;
+	--border: #cccccc;
+	--meta: #666666;
+}
+
+:root[data-theme='dark'] {
+	color-scheme: dark;
+	--bg: #14161a;
+	--fg: #e8e8e8;
+	--border: #3a3f47;
+	--meta: #9aa3ad;
+}
+
 body {
+	background: var(--bg);
+	color: var(--fg);
 	font-family: system-ui;
 	max-width: 900px;
 	margin: 2rem auto;
@@ -6,7 +24,7 @@ body {
 }
 
 .card {
-	border: 1px solid #ccc;
+	border: 1px solid var(--border);
 	border-radius: 8px;
 	padding: 1rem;
 	margin: 0.5rem 0;
@@ -23,10 +41,14 @@ input[type='checkbox'] {
 }
 
 .meta {
-	color: #666;
+	color: var(--meta);
 	font-size: 0.85em;
 }
 
 .error {
 	color: #b00020;
+}
+
+a {
+	color: inherit;
 }

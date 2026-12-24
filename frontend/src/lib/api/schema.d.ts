@@ -116,6 +116,22 @@ export interface paths {
         patch: operations["update"];
         trace?: never;
     };
+    "/api/digest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["digest"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/discover": {
         parameters: {
             query?: never;
@@ -156,6 +172,27 @@ export interface paths {
             cookie?: never;
         };
         get: operations["feed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/feed.xml": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Outbound RSS of the user's feed, authenticated by API token so feed
+         *     readers can subscribe. Token as query (readers cannot set headers) or
+         *     Bearer.
+         */
+        get: operations["feed_xml"];
         put?: never;
         post?: never;
         delete?: never;
@@ -212,6 +249,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/public/feed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Public front page feed: the `DEFAULT_USER` account's items, no login.
+         *     404 when no default user is configured or the account does not exist.
+         */
+        get: operations["public_feed"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/rules": {
         parameters: {
             query?: never;
@@ -244,10 +301,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["rotate_token"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        ApiToken: {
+            /** @description Shown once; only its hash is stored. Rotating invalidates the old one. */
+            token: string;
+        };
         Connector: {
             category: string;
             config: Record<string, unknown>;
@@ -313,6 +390,11 @@ export interface components {
             password: string;
             username: string;
         };
+        Digest: {
+            /** Format: int64 */
+            generated_at: number;
+            items: components["schemas"]["FeedItem"][];
+        };
         DiscoverRequest: {
             url: string;
         };
@@ -360,6 +442,7 @@ export interface components {
              */
             score: number | null;
             source_id: string;
+            thumbnail_url: string | null;
             title: string;
             /** @description Only set for `http(s)` URLs. */
             url: string | null;
@@ -760,6 +843,38 @@ export interface operations {
             };
         };
     };
+    digest: {
+        parameters: {
+            query?: {
+                /** @description Look-back window in hours. Defaults to 24. */
+                hours?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Top items from the look-back window */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Digest"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     discover: {
         parameters: {
             query?: never;
@@ -913,6 +1028,37 @@ export interface operations {
             };
         };
     };
+    feed_xml: {
+        parameters: {
+            query?: {
+                token?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description RSS 2.0 feed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/rss+xml": string;
+                };
+            };
+            /** @description Missing or wrong token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     fetch: {
         parameters: {
             query?: never;
@@ -1008,6 +1154,35 @@ export interface operations {
             };
             /** @description Not logged in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    public_feed: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The default user's feed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedItem"][];
+                };
+            };
+            /** @description No public feed configured */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1117,6 +1292,35 @@ export interface operations {
             };
             /** @description Unknown rule */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    rotate_token: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description New API token, shown once */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiToken"];
+                };
+            };
+            /** @description Not logged in */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

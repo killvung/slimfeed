@@ -405,6 +405,48 @@
         }
       }
     },
+    "/api/digest": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "digest",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "description": "Look-back window in hours. Defaults to 24.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Top items from the look-back window",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Digest"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/discover": {
       "post": {
         "tags": [
@@ -640,6 +682,47 @@
         }
       }
     },
+    "/api/feed.xml": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Outbound RSS of the user's feed, authenticated by API token so feed\nreaders can subscribe. Token as query (readers cannot set headers) or\nBearer.",
+        "operationId": "feed_xml",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "RSS 2.0 feed",
+            "content": {
+              "application/rss+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/fetch": {
       "post": {
         "tags": [
@@ -758,6 +841,40 @@
           },
           "401": {
             "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/public/feed": {
+      "get": {
+        "tags": [
+          "feed"
+        ],
+        "summary": "Public front page feed: the `DEFAULT_USER` account's items, no login.\n404 when no default user is configured or the account does not exist.",
+        "operationId": "public_feed",
+        "responses": {
+          "200": {
+            "description": "The default user's feed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FeedItem"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No public feed configured",
             "content": {
               "application/json": {
                 "schema": {
@@ -893,10 +1010,52 @@
           }
         }
       }
+    },
+    "/api/token": {
+      "post": {
+        "tags": [
+          "feed"
+        ],
+        "operationId": "rotate_token",
+        "responses": {
+          "201": {
+            "description": "New API token, shown once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiToken"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ApiToken": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Shown once; only its hash is stored. Rotating invalidates the old one."
+          }
+        }
+      },
       "Connector": {
         "type": "object",
         "required": [
@@ -1095,6 +1254,25 @@
           }
         }
       },
+      "Digest": {
+        "type": "object",
+        "required": [
+          "generated_at",
+          "items"
+        ],
+        "properties": {
+          "generated_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FeedItem"
+            }
+          }
+        }
+      },
       "DiscoverRequest": {
         "type": "object",
         "required": [
@@ -1171,7 +1349,8 @@
           "saved",
           "hidden",
           "discussion_url",
-          "also_in"
+          "also_in",
+          "thumbnail_url"
         ],
         "properties": {
           "also_in": {
@@ -1246,6 +1425,12 @@
           },
           "source_id": {
             "type": "string"
+          },
+          "thumbnail_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "title": {
             "type": "string"

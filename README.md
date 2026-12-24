@@ -14,6 +14,9 @@ I built this to learn low-level development. My machines do not have much RAM, a
 - Add your own sources: extra instances of any connector with settings (a second RSS feed, another Lemmy instance), OPML import/export, and feed autodiscovery from a website URL with preview.
 - Per-source fetch health: last success, last error, consecutive failures.
 - Reading state: read/save/hide with keyboard (j/k/o/r/s/h), search, filters, sort by score, pagination, discussion links, cross-source dedupe, and hide rules. Unsaved items are pruned after 90 days by default.
+- Thumbnails, a daily digest of top items, dark mode, and an installable PWA shell.
+- Outbound RSS of your feed plus an API token for other readers and scripts.
+- Optional public front page showing one account's feed without login.
 - One binary. The web UI is built into it.
 - Data is stored in a single SQLite file.
 - No API keys needed for any source.
@@ -85,6 +88,7 @@ Set these environment variables before starting the server.
 | `ALLOW_PRIVATE_FETCH` | off | Set to `1` to let sources fetch from localhost or private IPs. Only use this on a trusted setup. |
 | `FETCH_INTERVAL_SECS` | `1800` | Scheduled fetch period for all users. `0` disables it. |
 | `RETENTION_DAYS` | `90` | Unsaved items older than this are pruned after a fetch. `0` keeps everything. |
+| `DEFAULT_USER` | unset | Username whose feed is public on the front page and at `/api/public/feed`. |
 | `COOKIE_SECURE` | off | Set to `1` when serving over HTTPS. Leave it off for plain http on localhost. |
 | `RUST_LOG` | `slimfeed=info,tower_http=debug` | Log level. |
 
@@ -221,6 +225,10 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | PATCH | `/api/items/{source_id}/{external_id}` | Body: `{"read": true, "saved": true, "hidden": true}`. All fields optional. |
 | GET/POST | `/api/rules` | Hide rules matching title or author |
 | DELETE | `/api/rules/{id}` | Delete a rule |
+| GET | `/api/digest?hours=24` | Top items from the look-back window |
+| POST | `/api/token` | Create/rotate your API token (shown once) |
+| GET | `/api/feed.xml?token=...` | Your feed as outbound RSS |
+| GET | `/api/public/feed` | The `DEFAULT_USER` feed, no login |
 | POST | `/api/fetch` | Fetch all enabled connectors now |
 | GET | `/api/status` | Item, user and connector counts |
 | GET | `/healthz` | Returns `ok` |
