@@ -86,6 +86,20 @@ pub struct ConnectorPatch {
     pub config: Option<Value>,
 }
 
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct OpmlImport {
+    pub opml: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct OpmlImportResult {
+    pub created: usize,
+    /// Already subscribed; left untouched.
+    pub skipped: usize,
+    /// Outlines whose URL was not a valid http(s) feed URL.
+    pub invalid: usize,
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct FeedItem {
     pub source_id: String,

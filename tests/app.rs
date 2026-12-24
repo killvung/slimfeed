@@ -678,3 +678,109 @@ async fn instance_can_be_renamed_disabled_and_deleted() {
         "deleted instance still listed: {v}"
     );
 }
+
+// Slice B2: OPML import/export.
+
+const OPML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0"><head><title>Subscriptions</title></head><body>
+<outline text="Tech">
+  <outline type="rss" text="Rust Blog" title="Rust Blog" xmlUrl="https://blog.rust-lang.org/feed.xml" htmlUrl="https://blog.rust-lang.org/"/>
+  <outline type="rss" text="Tom &amp; Jerry" xmlUrl="https://example.com/tom.xml?a=1&amp;b=2"/>
+</outline>
+<outline type="rss" text="Broken" xmlUrl="not a url"/>
+<outline text="No feed here"/>
+</body></opml>"#;
+
+#[tokio::test]
+async fn opml_import_creates_instances_and_skips_duplicates() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "mona").await;
+
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": OPML }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["created"], 2, "{v}");
+    assert_eq!(v["skipped"], 0, "{v}");
+    assert_eq!(v["invalid"], 1, "{v}");
+
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    let names: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["instance_of"] == "custom_rss")
+        .map(|x| x["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Rust Blog", "Tom & Jerry"]);
+
+    // Importing again creates nothing new.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": OPML }),
+    )
+    .await;
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["created"], 0, "{v}");
+    assert_eq!(v["skipped"], 2, "{v}");
+}
+
+#[tokio::test]
+async fn opml_export_lists_rss_sources_escaped() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "nina").await;
+    post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": OPML }),
+    )
+    .await;
+
+    let r = c
+        .get(format!("{base}/api/connectors/export/opml"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    assert!(r.headers()["content-type"]
+        .to_str()
+        .unwrap()
+        .contains("opml"));
+    let body = r.text().await.unwrap();
+    assert!(
+        body.contains(r#"xmlUrl="https://blog.rust-lang.org/feed.xml""#),
+        "{body}"
+    );
+    assert!(body.contains("Tom &amp; Jerry"), "{body}");
+    assert!(body.contains("a=1&amp;b=2"), "{body}");
+}
+
+#[tokio::test]
+async fn opml_import_rejects_garbage() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "omar").await;
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": "this is not xml at all" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}

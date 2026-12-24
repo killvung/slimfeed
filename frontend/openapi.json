@@ -202,6 +202,86 @@
         }
       }
     },
+    "/api/connectors/export/opml": {
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "export_opml",
+        "responses": {
+          "200": {
+            "description": "OPML subscription list",
+            "content": {
+              "text/x-opml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/connectors/import/opml": {
+      "post": {
+        "tags": [
+          "connectors"
+        ],
+        "operationId": "import_opml",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpmlImport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Import counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpmlImportResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not an OPML document",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/connectors/{id}": {
       "delete": {
         "tags": [
@@ -710,6 +790,41 @@
         "properties": {
           "username": {
             "type": "string"
+          }
+        }
+      },
+      "OpmlImport": {
+        "type": "object",
+        "required": [
+          "opml"
+        ],
+        "properties": {
+          "opml": {
+            "type": "string"
+          }
+        }
+      },
+      "OpmlImportResult": {
+        "type": "object",
+        "required": [
+          "created",
+          "skipped",
+          "invalid"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invalid": {
+            "type": "integer",
+            "description": "Outlines whose URL was not a valid http(s) feed URL.",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "description": "Already subscribed; left untouched.",
+            "minimum": 0
           }
         }
       }

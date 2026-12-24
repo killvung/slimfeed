@@ -6,4 +6,5 @@ pub mod db;
 pub mod error;
 pub mod fetcher;
 pub mod net;
+pub mod opml;
 pub mod parsers;

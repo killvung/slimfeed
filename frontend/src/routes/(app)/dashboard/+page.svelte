@@ -7,6 +7,7 @@
 	import ConnectorCard from '#lib/components/ConnectorCard.svelte';
 	import FeedList from '#lib/components/FeedList.svelte';
 	import FetchButton from '#lib/components/FetchButton.svelte';
+	import OpmlPanel from '#lib/components/OpmlPanel.svelte';
 	import { session } from '#lib/session.svelte.ts';
 
 	let connectors = $state<Connector[]>([]);
@@ -46,6 +47,7 @@
 	<ConnectorCard {connector} onupdated={loadFeed} ondeleted={loadConnectors} />
 {/each}
 <AddConnector {connectors} oncreated={loadConnectors} />
+<OpmlPanel onimported={loadConnectors} />
 
 <h2>Aggregated feed</h2>
 <FetchButton onfetched={loadFeed} />

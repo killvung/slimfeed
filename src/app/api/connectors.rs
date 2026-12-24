@@ -3,7 +3,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 
-use super::dto::{Connector, ConnectorConfigField, ConnectorCreate, ConnectorPatch, ErrorBody};
+use super::dto::{
+    Connector, ConnectorConfigField, ConnectorCreate, ConnectorPatch, ErrorBody, OpmlImport,
+    OpmlImportResult,
+};
 use crate::app::session::ApiUser;
 use crate::app::AppState;
 use crate::connectors::{self, ConnectorDef};
@@ -200,4 +203,106 @@ pub(super) async fn delete(
     }
     st.db.delete_instance(uid, &id)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post, path = "/api/connectors/import/opml", tag = "connectors",
+    request_body = OpmlImport,
+    responses(
+        (status = 200, description = "Import counts", body = OpmlImportResult),
+        (status = 400, description = "Not an OPML document", body = ErrorBody),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn import_opml(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+    body: Result<Json<OpmlImport>, JsonRejection>,
+) -> Result<Json<OpmlImportResult>, ApiError> {
+    let Json(body) = body?;
+    let entries = crate::opml::parse_opml(&body.opml).map_err(ApiError::BadRequest)?;
+    let defs = connectors::all();
+    let rss_def = defs
+        .iter()
+        .find(|d| d.id == "custom_rss")
+        .expect("custom_rss is in the registry");
+    let rows = connectors::for_user(&st.db, uid)?;
+    let mut known_urls: Vec<String> = rows
+        .iter()
+        .filter(|uc| {
+            connectors::def_for(&defs, uc).is_some_and(|d| d.engine == connectors::Engine::Rss)
+        })
+        .filter_map(|uc| {
+            uc.config
+                .get("url")
+                .and_then(|u| u.as_str())
+                .map(str::to_string)
+        })
+        .collect();
+    let mut existing_ids: Vec<String> = rows.iter().map(|uc| uc.connector_id.clone()).collect();
+    let (mut created, mut skipped, mut invalid) = (0, 0, 0);
+    for entry in entries {
+        let config = serde_json::json!({ "url": entry.url });
+        if connectors::validate_config(rss_def, &config).is_err() {
+            invalid += 1;
+            continue;
+        }
+        if known_urls.contains(&entry.url) {
+            skipped += 1;
+            continue;
+        }
+        let name: String = entry.name.trim().chars().take(80).collect();
+        let name = if name.is_empty() {
+            entry.url.clone()
+        } else {
+            name
+        };
+        let id = connectors::instance_id(rss_def.id, &name, &existing_ids);
+        st.db
+            .create_instance(uid, &id, rss_def.id, &name, &config)?;
+        existing_ids.push(id);
+        known_urls.push(entry.url);
+        created += 1;
+    }
+    Ok(Json(OpmlImportResult {
+        created,
+        skipped,
+        invalid,
+    }))
+}
+
+#[utoipa::path(
+    get, path = "/api/connectors/export/opml", tag = "connectors",
+    responses(
+        (status = 200, description = "OPML subscription list", content_type = "text/x-opml", body = String),
+        (status = 401, description = "Not logged in", body = ErrorBody),
+    )
+)]
+pub(super) async fn export_opml(
+    State(st): State<AppState>,
+    ApiUser(uid): ApiUser,
+) -> Result<([(axum::http::HeaderName, &'static str); 1], String), ApiError> {
+    let defs = connectors::all();
+    let rows = connectors::for_user(&st.db, uid)?;
+    let entries: Vec<crate::opml::OpmlEntry> = rows
+        .iter()
+        .filter_map(|uc| {
+            let def = connectors::def_for(&defs, uc)?;
+            if def.engine != connectors::Engine::Rss {
+                return None;
+            }
+            let url = uc.config.get("url")?.as_str()?.to_string();
+            Some(crate::opml::OpmlEntry {
+                name: uc.name.clone().unwrap_or_else(|| def.name.to_string()),
+                url,
+            })
+        })
+        .collect();
+    Ok((
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/x-opml; charset=utf-8",
+        )],
+        crate::opml::render_opml(&entries),
+    ))
 }
