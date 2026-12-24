@@ -114,7 +114,8 @@
 
 <style>
 	.focused {
-		outline: 2px solid currentColor;
+		outline: 3px solid var(--accent);
+		outline-offset: 2px;
 	}
 	.read {
 		opacity: 0.65;

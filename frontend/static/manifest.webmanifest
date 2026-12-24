@@ -4,7 +4,7 @@
 	"description": "A small self-hosted feed reader",
 	"start_url": "/dashboard",
 	"display": "standalone",
-	"background_color": "#ffffff",
-	"theme_color": "#111111",
+	"background_color": "#fff8f0",
+	"theme_color": "#fff8f0",
 	"icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }
