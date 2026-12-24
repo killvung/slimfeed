@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction};
@@ -75,6 +76,10 @@ fn create_items_index(tx: &Transaction) -> HookResult {
 
 pub struct Db {
     conn: Mutex<Connection>,
+    /// Read-only connections. WAL lets them run beside the writer; the
+    /// 2026-12-24 benchmark showed every read queueing on one mutex.
+    reads: Vec<Mutex<Connection>>,
+    next_read: AtomicUsize,
 }
 
 pub struct Rule {
@@ -133,6 +138,8 @@ pub struct FeedFilter {
     pub sort: FeedSort,
     /// Rank `query` by embedding similarity instead of substring match.
     pub semantic: bool,
+    /// Only items fetched after this epoch second (digest window in SQL).
+    pub fetched_since: Option<i64>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -222,15 +229,43 @@ fn backfill_published_at_ts(conn: &mut Connection) -> DbResult<()> {
 impl Db {
     pub fn open(path: &str) -> DbResult<Self> {
         let mut conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;")?;
         migrations().to_latest(&mut conn)?;
         backfill_published_at_ts(&mut conn)?;
+        let reads = if path == ":memory:" {
+            Vec::new()
+        } else {
+            (0..4)
+                .map(|_| {
+                    let c = Connection::open(path)?;
+                    c.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON;")?;
+                    Ok(Mutex::new(c))
+                })
+                .collect::<DbResult<Vec<_>>>()?
+        };
         Ok(Self {
             conn: Mutex::new(conn),
+            reads,
+            next_read: AtomicUsize::new(0),
         })
     }
 
     fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A pooled read connection, or the writer when there is no pool
+    /// (in-memory databases in tests).
+    fn read_conn(&self) -> MutexGuard<'_, Connection> {
+        if self.reads.is_empty() {
+            return self.conn();
+        }
+        let idx = self.next_read.fetch_add(1, Ordering::Relaxed) % self.reads.len();
+        self.reads[idx].lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn read_pool_size(&self) -> usize {
+        self.reads.len()
     }
 
     pub fn insert_user(&self, username: &str, pass_hash: &str) -> DbResult<i64> {
@@ -252,7 +287,7 @@ impl Db {
     /// Returns `(user_id, pass_hash)`.
     pub fn user_credentials(&self, username: &str) -> DbResult<Option<(i64, String)>> {
         Ok(self
-            .conn()
+            .read_conn()
             .query_row(
                 "SELECT id, pass_hash FROM users WHERE username=?1",
                 params![username],
@@ -263,7 +298,7 @@ impl Db {
 
     pub fn username(&self, user_id: i64) -> DbResult<Option<String>> {
         Ok(self
-            .conn()
+            .read_conn()
             .query_row(
                 "SELECT username FROM users WHERE id=?1",
                 params![user_id],
@@ -285,7 +320,7 @@ impl Db {
 
     pub fn user_from_token_hash(&self, token_hash: &str) -> DbResult<Option<i64>> {
         Ok(self
-            .conn()
+            .read_conn()
             .query_row(
                 "SELECT user_id FROM sessions WHERE token_hash=?1 AND expires_at>=?2",
                 params![token_hash, now()],
@@ -317,7 +352,7 @@ impl Db {
     }
 
     pub fn user_connectors(&self, user_id: i64) -> DbResult<Vec<UserConnector>> {
-        let conn = self.conn();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT connector_id, enabled, config_json, instance_of, name, etag, last_modified, last_fetch_at, last_success_at, last_error, consecutive_failures FROM user_connectors WHERE user_id=?1 ORDER BY rowid",
         )?;
@@ -497,6 +532,10 @@ impl Db {
         if !f.include_hidden {
             sql.push_str(" AND i.hidden_at IS NULL");
         }
+        if let Some(since) = f.fetched_since {
+            sql.push_str(" AND i.fetched_at > ?");
+            params.push(Box::new(since));
+        }
         if f.unread_only {
             sql.push_str(" AND i.read_at IS NULL");
         }
@@ -541,7 +580,7 @@ impl Db {
         // Block scope drops the connection lock before taste ranking queries
         // signal texts through the same mutex.
         let mut out: Vec<ItemRow> = {
-            let conn = self.conn();
+            let conn = self.read_conn();
             let mut stmt = conn.prepare(&sql)?;
             let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
             let rows = stmt.query_map(param_refs.as_slice(), |r| {
@@ -690,7 +729,7 @@ impl Db {
     }
 
     pub fn all_user_ids(&self) -> DbResult<Vec<i64>> {
-        let conn = self.conn();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare("SELECT id FROM users ORDER BY id")?;
         let rows = stmt.query_map([], |r| r.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -710,7 +749,7 @@ impl Db {
     }
 
     pub fn rules_for_user(&self, user_id: i64) -> DbResult<Vec<Rule>> {
-        let conn = self.conn();
+        let conn = self.read_conn();
         let mut stmt = conn
             .prepare("SELECT id, pattern, action FROM user_rules WHERE user_id=?1 ORDER BY id")?;
         let rows = stmt.query_map(params![user_id], |r| {
@@ -740,19 +779,15 @@ impl Db {
 
     /// Top items fetched since `since` (epoch seconds), best score first.
     pub fn digest_items(&self, user_id: i64, since: i64, limit: usize) -> DbResult<Vec<ItemRow>> {
-        let items = self.feed_filtered(
+        self.feed_filtered(
             user_id,
             &FeedFilter {
-                limit: 500,
+                limit,
                 sort: FeedSort::Score,
+                fetched_since: Some(since),
                 ..Default::default()
             },
-        )?;
-        Ok(items
-            .into_iter()
-            .filter(|i| i.fetched_at > since)
-            .take(limit)
-            .collect())
+        )
     }
 
     pub fn set_api_token_hash(&self, user_id: i64, hash: &str) -> DbResult<()> {
@@ -765,7 +800,7 @@ impl Db {
 
     pub fn user_from_api_token_hash(&self, hash: &str) -> DbResult<Option<i64>> {
         Ok(self
-            .conn()
+            .read_conn()
             .query_row(
                 "SELECT id FROM users WHERE api_token_hash=?1",
                 params![hash],
@@ -776,7 +811,7 @@ impl Db {
 
     pub fn user_id_by_name(&self, username: &str) -> DbResult<Option<i64>> {
         Ok(self
-            .conn()
+            .read_conn()
             .query_row(
                 "SELECT id FROM users WHERE username=?1",
                 params![username],
@@ -787,7 +822,7 @@ impl Db {
 
     /// Title+description of saved/read items: the taste signal.
     pub fn signal_texts(&self, user_id: i64) -> DbResult<Vec<String>> {
-        let conn = self.conn();
+        let conn = self.read_conn();
         let mut stmt = conn.prepare(
             "SELECT title, description, body FROM items WHERE user_id=?1 \
              AND (saved_at IS NOT NULL OR read_at IS NOT NULL) \
@@ -813,7 +848,7 @@ impl Db {
     }
 
     pub fn counts(&self) -> DbResult<(i64, i64)> {
-        let conn = self.conn();
+        let conn = self.read_conn();
         let items: i64 = conn.query_row("SELECT COUNT(*) FROM items", [], |r| r.get(0))?;
         let users: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
         Ok((items, users))
@@ -954,6 +989,15 @@ mod tests {
         let rows = db.feed_for_user(uid, 10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].description.as_deref(), Some("updated"));
+    }
+
+    #[test]
+    fn file_db_has_a_read_pool() {
+        let path = std::env::temp_dir().join(format!("slimfeed-pool-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(&path.to_string_lossy()).unwrap();
+        assert_eq!(db.read_pool_size(), 4);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

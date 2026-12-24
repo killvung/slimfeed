@@ -41,9 +41,11 @@ pub(super) async fn register(
     let Json(Credentials { username, password }) = creds?;
     let db = st.db.clone();
     let name = username.clone();
-    // Queue behind any in-flight hash instead of allocating another 19MB.
-    let _permit = st.password_hash_permits.acquire().await;
-    let uid = tokio::task::spawn_blocking(move || auth::register(&db, &name, &password)).await??;
+    // Queue on the dedicated hash thread instead of allocating another arena.
+    let uid = st
+        .hash_worker
+        .run(move || auth::register(&db, &name, &password))
+        .await??;
     logged_in(&st, StatusCode::CREATED, uid, username)
 }
 
@@ -62,8 +64,10 @@ pub(super) async fn login(
     let Json(Credentials { username, password }) = creds?;
     let db = st.db.clone();
     let name = username.clone();
-    let _permit = st.password_hash_permits.acquire().await;
-    let uid = tokio::task::spawn_blocking(move || auth::login(&db, &name, &password)).await??;
+    let uid = st
+        .hash_worker
+        .run(move || auth::login(&db, &name, &password))
+        .await??;
     match uid {
         Some(uid) => logged_in(&st, StatusCode::OK, uid, username),
         None => Ok((

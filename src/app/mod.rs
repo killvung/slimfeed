@@ -17,18 +17,13 @@ use tower_http::trace::TraceLayer;
 use crate::config::Config;
 use crate::db::Db;
 
-/// Argon2 uses about 19MB per hash. One at a time keeps login inside the
-/// 32MB per-app budget; extra logins queue instead of allocating.
-pub const MAX_CONCURRENT_PASSWORD_HASHES: usize = 1;
-
 #[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Db>,
     pub client: reqwest::Client,
     pub cookie_secure: bool,
-    /// Permit held for the whole password hash or verify. See
-    /// [`MAX_CONCURRENT_PASSWORD_HASHES`].
-    pub password_hash_permits: Arc<tokio::sync::Semaphore>,
+    /// Dedicated Argon2 thread; see `auth::HashWorker`.
+    pub hash_worker: crate::auth::HashWorker,
     pub retention_days: u64,
     pub default_user: Option<String>,
 }
@@ -80,9 +75,7 @@ impl AppState {
             db: Arc::new(Db::open(db_path)?),
             client: builder.build()?,
             cookie_secure,
-            password_hash_permits: Arc::new(tokio::sync::Semaphore::new(
-                MAX_CONCURRENT_PASSWORD_HASHES,
-            )),
+            hash_worker: crate::auth::HashWorker::spawn(),
             retention_days,
             default_user,
         })

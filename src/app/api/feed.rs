@@ -60,6 +60,7 @@ pub(super) async fn feed(
             include_hidden: q.include_hidden.unwrap_or(false),
             sort,
             semantic,
+            fetched_since: None,
         },
     )?;
     Ok(Json(items.into_iter().map(FeedItem::from).collect()))
