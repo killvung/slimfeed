@@ -103,3 +103,34 @@ prior reviews, or memory notes as evidence of quality.
 Concrete examples first, then issues. Findings ordered by severity with
 file:line, measured numbers where claimed, top 5 fixes with effort, and an
 explicit "what is genuinely good" section. Say what was not checked.
+
+## Agentic development workflow
+
+The same rules govern writing code here, not only auditing it.
+
+- Slice discipline: one vertical slice at a time on its own branch stacked
+  on the previous slice. Tests first: write the failing integration or
+  component test, watch it fail for the right reason, then implement.
+  Commit per logical sub-slice plus a docs commit; never commit on a red
+  suite, and re-run the specific failing test before amending.
+- Before coding: read the module you will touch and its tests; check
+  whether the feature already exists in another form. Validate necessity
+  and existing solutions before adding a dependency, table, or endpoint.
+- Schema changes: append a numbered migration, never edit an applied one;
+  add legacy guards when old databases may lack the table; update the
+  user_version expectations in tests.
+- API changes: DTO first, regenerate frontend types
+  (`cd frontend && bun run gen:api`), update component fixtures for new
+  fields, keep OpenAPI honest (required nullable fields marked).
+- Frontend changes: component test before implementation, format, check,
+  test. No {@html} on feed content; keyboard handlers ignore form fields.
+- Concurrency changes: state which thread/pool runs the work, what bounds
+  it, and what it does to RSS; benchmark before and after with bench.py
+  when the change touches hashing, fetching, queries, or ranking.
+- Done means: make check green with exact counts reported, README updated
+  for new env vars/routes, bench rerun if performance-relevant, branch and
+  commit hashes named, push state stated honestly (local vs pushed),
+  e2e run or explicitly not run.
+- Stop conditions: Nic's scope and stop mean stop. An informational
+  question is not a build request. Defaults chosen without his explicit
+  approval (scheduled fetch on, retention 90 days) are flagged as such.
