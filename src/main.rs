@@ -6,8 +6,7 @@ use tracing_subscriber::EnvFilter;
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("slimfeed=info,tower_http=debug")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("slimfeed=info")),
         )
         .init();
 
@@ -16,6 +15,7 @@ async fn main() {
     if cfg.fetch_interval_secs > 0 {
         let db = state.db.clone();
         let client = state.client.clone();
+        let fetch_semaphore = state.fetch_semaphore.clone();
         let period = std::time::Duration::from_secs(cfg.fetch_interval_secs);
         let retention_days = cfg.retention_days;
         tokio::spawn(async move {
@@ -24,7 +24,7 @@ async fn main() {
             loop {
                 tick.tick().await;
                 slimfeed::fetcher::prune(&db, retention_days);
-                match slimfeed::fetcher::fetch_all_users(&db, &client).await {
+                match slimfeed::fetcher::fetch_all_users(&db, &client, &fetch_semaphore).await {
                     Ok(runs) => tracing::info!(runs, "scheduled fetch finished"),
                     Err(e) => tracing::error!(error = %e, "scheduled fetch failed"),
                 }

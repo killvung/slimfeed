@@ -25,6 +25,8 @@ pub enum ApiError {
     Forbidden,
     NotFound,
     Conflict(String),
+    TooManyRequests(String),
+    PayloadTooLarge,
     /// An upstream fetch the user asked for failed.
     BadGateway(String),
     /// Logged; the client only sees "internal error".
@@ -52,8 +54,10 @@ impl From<tokio::task::JoinError> for ApiError {
 impl From<AuthError> for ApiError {
     fn from(e: AuthError) -> Self {
         match e {
-            AuthError::InvalidInput => Self::BadRequest(e.to_string()),
+            AuthError::InvalidInput(_) => Self::BadRequest(e.to_string()),
             AuthError::UsernameTaken => Self::Conflict(e.to_string()),
+            AuthError::RegistrationClosed => Self::Forbidden,
+            AuthError::RateLimited | AuthError::QueueFull => Self::TooManyRequests(e.to_string()),
             e => Self::Internal(e.into()),
         }
     }
@@ -61,7 +65,11 @@ impl From<AuthError> for ApiError {
 
 impl From<JsonRejection> for ApiError {
     fn from(e: JsonRejection) -> Self {
-        Self::BadRequest(e.body_text())
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Self::PayloadTooLarge
+        } else {
+            Self::BadRequest(e.body_text())
+        }
     }
 }
 
@@ -73,6 +81,11 @@ impl IntoResponse for ApiError {
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
             Self::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
             Self::Conflict(msg) => (StatusCode::CONFLICT, msg),
+            Self::TooManyRequests(msg) => (StatusCode::TOO_MANY_REQUESTS, msg),
+            Self::PayloadTooLarge => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "request body too large".into(),
+            ),
             Self::BadGateway(msg) => (StatusCode::BAD_GATEWAY, msg),
             Self::Internal(e) => {
                 tracing::error!(error = %e, "api request failed");

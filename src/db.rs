@@ -398,6 +398,24 @@ impl Db {
         Ok(())
     }
 
+    /// Creates many instances in one transaction (OPML import).
+    pub fn create_instances(
+        &self,
+        user_id: i64,
+        instances: &[(String, String, String, Value)],
+    ) -> DbResult<()> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        for (connector_id, instance_of, name, config) in instances {
+            tx.execute(
+                "INSERT INTO user_connectors(user_id, connector_id, enabled, config_json, instance_of, name) VALUES(?1,?2,1,?3,?4,?5)",
+                params![user_id, connector_id, config.to_string(), instance_of, name],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_name(&self, user_id: i64, connector_id: &str, name: &str) -> DbResult<()> {
         self.conn().execute(
             "UPDATE user_connectors SET name=?1 WHERE user_id=?2 AND connector_id=?3",
@@ -845,6 +863,12 @@ impl Db {
             params![user_id, now(), summary],
         )?;
         Ok(())
+    }
+
+    pub fn user_count(&self) -> DbResult<i64> {
+        Ok(self
+            .read_conn()
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?)
     }
 
     pub fn counts(&self) -> DbResult<(i64, i64)> {

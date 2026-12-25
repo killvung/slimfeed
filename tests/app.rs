@@ -9,7 +9,47 @@ async fn spawn() -> String {
     let n = N.fetch_add(1, Ordering::SeqCst);
     let path = std::env::temp_dir().join(format!("fa-test-{}-{n}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
-    let state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
+    let mut state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
+    // The wider suite registers many users and fetches repeatedly; the
+    // gate/cooldown defaults are covered via spawn_default below.
+    state.allow_registration = true;
+    state.fetch_cooldown_secs = 0;
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// Production defaults: registration gated after the first user and the
+/// manual-fetch cooldown on. `spawn` opts out of both for the wider suite.
+async fn spawn_default() -> String {
+    spawn_state(None).await
+}
+
+async fn spawn_default_user(name: &str) -> String {
+    // Registration open, to isolate the DEFAULT_USER reservation from the
+    // registration gate.
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("fa-test-{}-{n}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
+    state.default_user = Some(name.to_string());
+    state.allow_registration = true;
+    state.fetch_cooldown_secs = 0;
+    let app = router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+async fn spawn_state(default_user: Option<String>) -> String {
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!("fa-test-{}-{n}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let mut state = AppState::new_allow_private(&path.to_string_lossy()).unwrap();
+    state.default_user = default_user;
     let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -62,7 +102,7 @@ async fn post_credentials(
 
 /// Registers `name` and returns the session cookie.
 async fn register(c: &reqwest::Client, base: &str, name: &str) -> String {
-    let r = post_credentials(c, base, "/api/auth/register", name, "secret123").await;
+    let r = post_credentials(c, base, "/api/auth/register", name, "secret123456").await;
     assert_eq!(r.status(), 201, "register {name}");
     session_of(&r)
 }
@@ -247,7 +287,7 @@ async fn health_and_auth_flow_and_isolation() {
     assert_eq!(r.status(), 401);
 
     // register alice
-    let r = post_credentials(&c, &base, "/api/auth/register", "alice", "secret123").await;
+    let r = post_credentials(&c, &base, "/api/auth/register", "alice", "secret123456").await;
     assert_eq!(r.status(), 201);
     let cookie = r.headers()["set-cookie"].to_str().unwrap().to_string();
     assert!(cookie.contains("session=") && cookie.contains("HttpOnly"));
@@ -260,7 +300,7 @@ async fn health_and_auth_flow_and_isolation() {
     assert_eq!(assert_error(r, 401).await, "invalid credentials");
 
     // correct login works
-    let r = post_credentials(&c, &base, "/api/auth/login", "alice", "secret123").await;
+    let r = post_credentials(&c, &base, "/api/auth/login", "alice", "secret123456").await;
     assert_eq!(r.status(), 200);
     let session = session_of(&r);
     let me: Value = r.json().await.unwrap();
@@ -325,7 +365,7 @@ async fn health_and_auth_flow_and_isolation() {
     );
 
     // duplicate registration rejected
-    let r = post_credentials(&c, &base, "/api/auth/register", "alice", "secret123").await;
+    let r = post_credentials(&c, &base, "/api/auth/register", "alice", "secret123456").await;
     assert_eq!(r.status(), 409);
 
     // logout ends the session
@@ -415,7 +455,7 @@ async fn duplicate_username_is_409() {
     let base = spawn().await;
     let c = client();
     register(&c, &base, "grace").await;
-    let r = post_credentials(&c, &base, "/api/auth/register", "grace", "other-pass").await;
+    let r = post_credentials(&c, &base, "/api/auth/register", "grace", "other-password").await;
     assert!(r.headers().get("set-cookie").is_none());
     assert_eq!(assert_error(r, 409).await, "username taken");
 }
@@ -428,7 +468,7 @@ async fn short_password_is_400() {
     assert!(r.headers().get("set-cookie").is_none());
     assert_eq!(
         assert_error(r, 400).await,
-        "username required, password >= 6 chars"
+        "username required, password >= 12 chars"
     );
 }
 
@@ -1253,7 +1293,7 @@ async fn feed_exposes_thumbnail_and_digest_picks_top_items() {
 // Slice D2: API token and outbound feed.
 
 #[tokio::test]
-async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
+async fn api_token_unlocks_outbound_feed_only() {
     let base = spawn().await;
     let c = client();
     let s = reading_user(&c, &base, "zoe").await;
@@ -1288,14 +1328,36 @@ async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
         assert_eq!(r.status(), 401);
     }
 
-    // Bearer auth works on the JSON API.
+    // Bearer credential works on the outbound feed...
     let r = c
-        .get(format!("{base}/api/feed"))
+        .get(format!("{base}/api/feed.xml"))
         .header("authorization", format!("Bearer {token}"))
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
+
+    // ...but nowhere else: feed-only, not a full-account credential.
+    // It cannot read the JSON API or rotate itself.
+    for (method, path) in [
+        ("GET", "/api/feed"),
+        ("GET", "/api/connectors"),
+        ("GET", "/api/me"),
+        ("POST", "/api/token"),
+        ("POST", "/api/fetch"),
+    ] {
+        let r = c
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{method} {path} with feed credential");
+    }
+
+    // The session cookie still works everywhere.
+    let me = get_json(&c, &base, &s, "/api/me").await;
+    assert_eq!(me["username"], "zoe");
 
     // Rotating invalidates the old token.
     let r = post_json(&c, &base, &s, "/api/token", json!({})).await;
@@ -1410,4 +1472,289 @@ async fn semantic_search_matches_related_terms() {
         .await
         .unwrap();
     assert_error(bad, 400).await;
+}
+
+// Slice H2: auth throttling, credential caps, body limits.
+
+#[tokio::test]
+async fn login_attempts_are_rate_limited_per_username() {
+    let base = spawn().await;
+    let c = client();
+    register(&c, &base, "victim").await;
+    // Registration counts as one attempt; 9 more reach the 10/5min cap.
+    for i in 0..9 {
+        let r = post_credentials(&c, &base, "/api/auth/login", "victim", "wrong-password").await;
+        assert_eq!(r.status(), 401, "attempt {i}");
+    }
+    let r = post_credentials(&c, &base, "/api/auth/login", "victim", "wrong-password").await;
+    assert_error(r, 429).await;
+    // A different username is not throttled by victim's attempts.
+    let r = post_credentials(
+        &c,
+        &base,
+        "/api/auth/login",
+        "someone-else",
+        "wrong-password",
+    )
+    .await;
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn credential_length_caps_are_400() {
+    let base = spawn().await;
+    let c = client();
+    let long_name = "u".repeat(65);
+    let r = post_credentials(
+        &c,
+        &base,
+        "/api/auth/register",
+        &long_name,
+        "long-enough-password",
+    )
+    .await;
+    assert_error(r, 400).await;
+    let long_password = "p".repeat(257);
+    let r = post_credentials(&c, &base, "/api/auth/register", "capped", &long_password).await;
+    assert_error(r, 400).await;
+    // At the caps is accepted.
+    let name64 = "u".repeat(64);
+    let password256 = "p".repeat(256);
+    let r = post_credentials(&c, &base, "/api/auth/register", &name64, &password256).await;
+    assert_eq!(r.status(), 201);
+}
+
+#[tokio::test]
+async fn oversized_auth_body_is_413() {
+    let base = spawn().await;
+    let c = client();
+    let huge = "p".repeat(20_000);
+    let r = post_credentials(&c, &base, "/api/auth/register", "huge", &huge).await;
+    assert_eq!(r.status(), 413);
+}
+
+// Slice H3: registration gate, password floor, per-user caps, fetch cooldown.
+
+#[tokio::test]
+async fn registration_closes_after_first_user_by_default() {
+    let base = spawn_default().await;
+    let c = client();
+    register(&c, &base, "first").await;
+    let r = post_credentials(
+        &c,
+        &base,
+        "/api/auth/register",
+        "second",
+        "long-enough-password",
+    )
+    .await;
+    assert_error(r, 403).await;
+}
+
+#[tokio::test]
+async fn default_user_name_is_reserved_after_first_user() {
+    // Registration open (spawn opts in), but the DEFAULT_USER name can only
+    // be claimed by the very first account.
+    let base = spawn_default_user("owner").await;
+    let c = client();
+    register(&c, &base, "alice").await;
+    let r = post_credentials(
+        &c,
+        &base,
+        "/api/auth/register",
+        "owner",
+        "long-enough-password",
+    )
+    .await;
+    assert_error(r, 403).await;
+
+    let base = spawn_default_user("owner").await;
+    register(&c, &base, "owner").await;
+}
+
+#[tokio::test]
+async fn password_floor_is_12_chars_not_bytes() {
+    let base = spawn().await;
+    let c = client();
+    let r = post_credentials(&c, &base, "/api/auth/register", "eleven", "12345678901").await;
+    assert_error(r, 400).await;
+    // 6 multibyte chars = 12 bytes: still too short.
+    let r = post_credentials(&c, &base, "/api/auth/register", "multibyte", "éééééé").await;
+    assert_error(r, 400).await;
+    let r = post_credentials(&c, &base, "/api/auth/register", "twelve", "éééééééééééé").await;
+    assert_eq!(r.status(), 201);
+}
+
+fn opml_with(n: usize) -> String {
+    let mut out = String::from(r#"<?xml version="1.0"?><opml><body>"#);
+    for i in 0..n {
+        out.push_str(&format!(
+            r#"<outline type="rss" text="Feed {i}" xmlUrl="https://example.com/{i}.xml"/>"#
+        ));
+    }
+    out.push_str("</body></opml>");
+    out
+}
+
+#[tokio::test]
+async fn opml_import_over_500_entries_is_rejected() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "importer").await;
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": opml_with(501) }),
+    )
+    .await;
+    assert_error(r, 400).await;
+    let v = get_json(&c, &base, &s, "/api/connectors").await;
+    assert_eq!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| !x["instance_of"].is_null())
+            .count(),
+        0,
+        "rejected import must create nothing"
+    );
+}
+
+#[tokio::test]
+async fn instance_cap_is_200_per_user() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "collector").await;
+    // Import stops at the cap and counts the rest as skipped.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors/import/opml",
+        json!({ "opml": opml_with(250) }),
+    )
+    .await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["created"], 200, "{v}");
+    assert_eq!(v["skipped"], 50, "{v}");
+    // Creating one more directly is rejected too.
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/connectors",
+        json!({ "connector_id": "custom_rss", "name": "One more", "config": { "url": "https://example.com/more.xml" } }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn rule_cap_is_100_per_user() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "ruler").await;
+    for i in 0..100 {
+        let r = post_json(
+            &c,
+            &base,
+            &s,
+            "/api/rules",
+            json!({ "pattern": format!("spam{i}"), "action": "hide" }),
+        )
+        .await;
+        assert_eq!(r.status(), 201, "rule {i}");
+    }
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/rules",
+        json!({ "pattern": "one-too-many", "action": "hide" }),
+    )
+    .await;
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn manual_fetch_has_a_cooldown() {
+    let base = spawn_default().await;
+    let c = client();
+    let feed = serve_feed(
+        r#"<rss><channel><item><title>Cooldown</title><link>https://cool.example/1</link></item></channel></rss>"#,
+    )
+    .await;
+    let s = user_with_only(&c, &base, "fetcher", "custom_rss", &feed).await;
+    fetch(&c, &base, &s).await;
+    let r = c
+        .post(format!("{base}/api/fetch"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 429).await;
+}
+
+// Slice H5: global fetch bound and feed offset cap.
+
+#[tokio::test]
+async fn feed_offset_is_capped_at_5000() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "pager").await;
+    let v = get_json(&c, &base, &s, "/api/feed?limit=1&offset=5000").await;
+    assert!(v.as_array().unwrap().is_empty());
+    let r = c
+        .get(format!("{base}/api/feed?limit=1&offset=5001&sort=taste"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn discover_sheds_load_when_fetch_capacity_is_exhausted() {
+    // Slow upstream: each discover holds a fetch permit for ~2s.
+    let app = axum::Router::new().fallback(|| async {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        "<rss><channel><item><title>Slow</title><link>https://slow.example/1</link></item></channel></rss>"
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow = format!("http://{}/feed.xml", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "discoverer").await;
+
+    let mut inflight = Vec::new();
+    for _ in 0..4 {
+        let (c, base, s, slow) = (c.clone(), base.clone(), s.clone(), slow.clone());
+        inflight.push(tokio::spawn(async move {
+            post_json(&c, &base, &s, "/api/discover", json!({ "url": slow }))
+                .await
+                .status()
+                .as_u16()
+        }));
+    }
+    // Let the four in-flight discovers take all fetch permits.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let r = post_json(&c, &base, &s, "/api/discover", json!({ "url": slow })).await;
+    assert_error(r, 429).await;
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/discover/preview",
+        json!({ "url": slow }),
+    )
+    .await;
+    assert_error(r, 429).await;
+    for handle in inflight {
+        assert_eq!(handle.await.unwrap(), 200);
+    }
 }

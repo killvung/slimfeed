@@ -15,7 +15,7 @@ I built this to learn low-level development. My machines do not have much RAM, a
 - Per-source fetch health: last success, last error, consecutive failures.
 - Reading state: read/save/hide with keyboard (j/k/o/r/s/h), search, filters, sort by score, pagination, discussion links, cross-source dedupe, and hide rules. Unsaved items are pruned after 90 days by default.
 - Thumbnails, a daily digest of top items, a cozy Snug Rounded theme (warm cream, sage/blush pastels, pillow corners, warm dark variant), and an installable PWA shell.
-- Outbound RSS of your feed plus an API token for other readers and scripts.
+- Outbound RSS of your feed plus a feed-only token for other readers. The token reads the outbound RSS and nothing else.
 - Optional public front page showing one account's feed without login.
 - Local AI, no model download: story clustering, "for you" taste ranking from saved/read items, and semantic search, all from hashed token/trigram embeddings computed in-process.
 - One binary. The web UI is built into it.
@@ -45,7 +45,8 @@ cargo build --release
 
 Open http://127.0.0.1:3000, register an account, and click "Fetch now".
 
-Passwords must be at least 6 characters.
+Passwords must be at least 12 characters. Registration closes after the
+first account; set `ALLOW_REGISTRATION=1` to keep it open for more users.
 
 Note: the web UI is copied into the binary at compile time. If you run `cargo build` before `bun run build`, the server will reply "frontend not built". Build the frontend again and rebuild the binary whenever you change the UI.
 
@@ -91,7 +92,8 @@ Set these environment variables before starting the server.
 | `RETENTION_DAYS` | `90` | Unsaved items older than this are pruned after a fetch. `0` keeps everything. |
 | `DEFAULT_USER` | unset | Username whose feed is public on the front page and at `/api/public/feed`. |
 | `COOKIE_SECURE` | off | Set to `1` when serving over HTTPS. Leave it off for plain http on localhost. |
-| `RUST_LOG` | `slimfeed=info,tower_http=debug` | Log level. |
+| `ALLOW_REGISTRATION` | off | Set to `1` to keep registration open after the first account. Off means the first account registers, then registration closes. |
+| `RUST_LOG` | `slimfeed=info` | Log level. Request logs record method and path only, never query strings. |
 
 Example:
 
@@ -112,9 +114,15 @@ These numbers come from one quick run of the release build on a Mac (Apple Silic
 | Memory when idle | about 10 MB |
 | Memory after 600 requests | about 11 MB |
 | Memory after one register or login | about 31 MB |
-| Memory after 8 logins at the same time | about 166 MB |
+| Memory after 8 logins at the same time | hashes queue one at a time, see below |
 
-Password hashing (argon2) uses about 19 MB per login while it runs. That is the main thing that makes memory grow, so hashes run one at a time: extra logins queue instead of allocating. Fetching is bounded too, at 4 connectors at once and a 2 MB cap per response body.
+Password hashing (argon2) uses about 19 MB per login while it runs. That is the main thing that makes memory grow, so hashes run one at a time: extra logins queue (up to 16 waiting, then
+`429`) instead of allocating. Login and register attempts are limited to
+10 per username per 5 minutes. Fetching is bounded too: 4 upstream
+requests at once across manual fetch, scheduled fetch, and discovery,
+with a 2 MB cap per response body. Manual fetches have a 30-second
+cooldown per user; scheduled fetches do not. Per-user caps: 200
+connector instances, 100 hide rules, 500 entries per OPML import.
 
 The frontend's `node_modules` folder is about 180 MB on disk, but it is only needed to build the UI. Nothing from it runs on the server.
 
@@ -222,12 +230,12 @@ The web UI uses a JSON API. You can call it yourself. Login sets a `session` coo
 | GET | `/api/connectors/export/opml` | Your RSS sources as an OPML subscription list |
 | POST | `/api/discover` | Body: `{"url": "https://blog.example"}`. Returns feed candidates declared by the page. |
 | POST | `/api/discover/preview` | Body: `{"url": "...feed.xml"}`. Returns the first items. |
-| GET | `/api/feed?limit=50&offset=0&q=rust&unread=true&sort=score` | Newest first by publication time (or `sort=score`, `sort=taste`; add `mode=semantic` for embedding search). Max limit is 500. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
+| GET | `/api/feed?limit=50&offset=0&q=rust&unread=true&sort=score` | Newest first by publication time (or `sort=score`, `sort=taste`; add `mode=semantic` for embedding search). Max limit is 500, max offset is 5000. `published_at` and `fetched_at` are epoch seconds; `score` is the source-native score or `null`. |
 | PATCH | `/api/items/{source_id}/{external_id}` | Body: `{"read": true, "saved": true, "hidden": true}`. All fields optional. |
 | GET/POST | `/api/rules` | Hide rules matching title or author |
 | DELETE | `/api/rules/{id}` | Delete a rule |
 | GET | `/api/digest?hours=24` | Top items from the look-back window |
-| POST | `/api/token` | Create/rotate your API token (shown once) |
+| POST | `/api/token` | Create/rotate your feed-only token (shown once). Session cookie required; the token itself cannot call this. |
 | GET | `/api/feed.xml?token=...` | Your feed as outbound RSS |
 | GET | `/api/public/feed` | The `DEFAULT_USER` feed, no login |
 | GET | `/api/clusters?hours=72` | Near-duplicate story groups by embedding similarity |
@@ -240,7 +248,7 @@ Example with curl:
 
 ```bash
 curl -c jar.txt -H 'content-type: application/json' \
-  -d '{"username":"me","password":"secret123"}' \
+  -d '{"username":"me","password":"secret123456"}' \
   http://127.0.0.1:3000/api/auth/register
 
 curl -b jar.txt -X POST http://127.0.0.1:3000/api/fetch
@@ -269,7 +277,7 @@ End-to-end test. This needs Google Chrome. Start the backend with private fetch 
 
 ```bash
 # terminal 1
-ALLOW_PRIVATE_FETCH=1 cargo run
+ALLOW_PRIVATE_FETCH=1 ALLOW_REGISTRATION=1 cargo run
 
 # terminal 2
 cd frontend

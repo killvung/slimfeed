@@ -22,8 +22,8 @@
 <div class="card">
 	<strong>API token</strong>
 	<p class="meta">
-		Subscribe to your own feed from another reader, or call the API with a Bearer token. Creating a
-		new token invalidates the old one.
+		Subscribe to your own feed from another reader. The token is feed-only: it can read your
+		outbound RSS and nothing else. Creating a new token invalidates the old one.
 	</p>
 	<button type="button" onclick={create}>Create token</button>
 	{#if token}

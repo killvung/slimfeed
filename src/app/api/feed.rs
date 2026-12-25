@@ -14,13 +14,18 @@ use crate::fetcher;
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 500;
+/// Per-user cap on hide rules.
+const MAX_RULES: usize = 100;
+/// Deepest feed page offset; beyond this the dedupe window would
+/// materialize and embed the whole corpus for one page.
+const MAX_OFFSET: usize = 5000;
 
 #[utoipa::path(
     get, path = "/api/feed", tag = "feed",
     params(FeedQuery),
     responses(
         (status = 200, description = "Newest first, from enabled connectors only; hidden excluded, cross-source duplicates collapsed", body = Vec<FeedItem>),
-        (status = 400, description = "Unknown sort", body = ErrorBody),
+        (status = 400, description = "Unknown sort or offset over 5000", body = ErrorBody),
         (status = 401, description = "Not logged in", body = ErrorBody),
     )
 )]
@@ -48,11 +53,17 @@ pub(super) async fn feed(
             )))
         }
     };
+    let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return Err(ApiError::BadRequest(format!(
+            "offset is capped at {MAX_OFFSET}"
+        )));
+    }
     let items = st.db.feed_filtered(
         uid,
         &FeedFilter {
             limit: q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
-            offset: q.offset.unwrap_or(0),
+            offset,
             query: q.q.filter(|s| !s.trim().is_empty()),
             source: q.source,
             unread_only: q.unread.unwrap_or(false),
@@ -104,13 +115,20 @@ pub(super) async fn update_item(
     responses(
         (status = 200, description = "Fetches every enabled connector now", body = FetchResult),
         (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 429, description = "Manual fetch cooldown", body = ErrorBody),
     )
 )]
 pub(super) async fn fetch(
     State(st): State<AppState>,
     ApiUser(uid): ApiUser,
 ) -> Result<Json<FetchResult>, ApiError> {
-    let report = fetcher::fetch_all(&st.db, &st.client, uid).await?;
+    if !st.try_begin_manual_fetch(uid) {
+        return Err(ApiError::TooManyRequests(format!(
+            "fetch cooldown: wait {}s between manual fetches",
+            st.fetch_cooldown_secs
+        )));
+    }
+    let report = fetcher::fetch_all(&st.db, &st.client, &st.fetch_semaphore, uid).await?;
     fetcher::prune(&st.db, st.retention_days);
     Ok(Json(report.into()))
 }
@@ -158,6 +176,11 @@ pub(super) async fn create_rule(
     }
     if body.action != "hide" {
         return Err(ApiError::BadRequest("only the hide action exists".into()));
+    }
+    if st.db.rules_for_user(uid)?.len() >= MAX_RULES {
+        return Err(ApiError::BadRequest(format!(
+            "rule limit reached ({MAX_RULES} per user)"
+        )));
     }
     let rule = st.db.create_rule(uid, pattern, &body.action)?;
     Ok((axum::http::StatusCode::CREATED, Json(Rule::from(rule))))
