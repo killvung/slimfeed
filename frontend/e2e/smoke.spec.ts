@@ -33,7 +33,7 @@ test('register, configure a connector, fetch, read the feed, log out', async ({ 
 	// Both auth pages have the same fields; filling before navigation ends hits the login form.
 	await expect(page.getByRole('heading', { name: 'Register' })).toBeVisible();
 	await page.getByLabel('Username').fill(username);
-	await page.getByLabel('Password').fill('secret123');
+	await page.getByLabel('Password').fill('secret123456');
 	await page.getByRole('button', { name: 'Register' }).click();
 	await expect(page).toHaveURL(/\/dashboard$/);
 	await expect(page.getByRole('heading', { level: 1 })).toHaveText(`Dashboard — ${username}`);

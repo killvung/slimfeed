@@ -42,7 +42,13 @@
 	<p>
 		<label>
 			Username<br />
-			<input name="username" autocomplete="username" required maxlength="64" bind:value={username} />
+			<input
+				name="username"
+				autocomplete="username"
+				required
+				maxlength="64"
+				bind:value={username}
+			/>
 		</label>
 	</p>
 	<p>

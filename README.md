@@ -277,7 +277,7 @@ End-to-end test. This needs Google Chrome. Start the backend with private fetch 
 
 ```bash
 # terminal 1
-ALLOW_PRIVATE_FETCH=1 cargo run
+ALLOW_PRIVATE_FETCH=1 ALLOW_REGISTRATION=1 cargo run
 
 # terminal 2
 cd frontend
