@@ -13,5 +13,6 @@ describe('TokenPanel', () => {
 		render(TokenPanel, { api });
 		await fireEvent.click(screen.getByRole('button', { name: /create token/i }));
 		expect(await screen.findByText(/\/api\/feed\.xml\?token=abc123/)).toBeInTheDocument();
+		expect(screen.getByText(/feed-only/i)).toBeInTheDocument();
 	});
 });

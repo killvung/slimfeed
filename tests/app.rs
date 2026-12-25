@@ -1293,7 +1293,7 @@ async fn feed_exposes_thumbnail_and_digest_picks_top_items() {
 // Slice D2: API token and outbound feed.
 
 #[tokio::test]
-async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
+async fn api_token_unlocks_outbound_feed_only() {
     let base = spawn().await;
     let c = client();
     let s = reading_user(&c, &base, "zoe").await;
@@ -1328,14 +1328,36 @@ async fn api_token_unlocks_outbound_feed_and_bearer_auth() {
         assert_eq!(r.status(), 401);
     }
 
-    // Bearer auth works on the JSON API.
+    // Bearer credential works on the outbound feed...
     let r = c
-        .get(format!("{base}/api/feed"))
+        .get(format!("{base}/api/feed.xml"))
         .header("authorization", format!("Bearer {token}"))
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
+
+    // ...but nowhere else: feed-only, not a full-account credential.
+    // It cannot read the JSON API or rotate itself.
+    for (method, path) in [
+        ("GET", "/api/feed"),
+        ("GET", "/api/connectors"),
+        ("GET", "/api/me"),
+        ("POST", "/api/token"),
+        ("POST", "/api/fetch"),
+    ] {
+        let r = c
+            .request(method.parse().unwrap(), format!("{base}{path}"))
+            .header("authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 401, "{method} {path} with feed credential");
+    }
+
+    // The session cookie still works everywhere.
+    let me = get_json(&c, &base, &s, "/api/me").await;
+    assert_eq!(me["username"], "zoe");
 
     // Rotating invalidates the old token.
     let r = post_json(&c, &base, &s, "/api/token", json!({})).await;

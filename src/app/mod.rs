@@ -14,7 +14,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::get;
 use axum::{Json, Router};
-use tower_http::trace::TraceLayer;
+use tower_http::trace::{MakeSpan, TraceLayer};
 
 use crate::config::Config;
 use crate::db::Db;
@@ -137,7 +137,7 @@ pub fn router(state: AppState) -> Router {
         .layer(axum::middleware::from_fn(auth_body_limit))
         .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(axum::middleware::from_fn(session::csrf_guard))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(PathOnlyMakeSpan))
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
 }
@@ -150,6 +150,22 @@ async fn auth_body_limit(mut req: Request, next: Next) -> Response {
         DefaultBodyLimit::max(16 * 1024).apply(&mut req);
     }
     next.run(req).await
+}
+
+/// Trace span with method and path only. The tower-http default records
+/// the full URI, which would write feed tokens and search terms from
+/// query strings into the logs on every request.
+#[derive(Debug, Clone, Copy)]
+struct PathOnlyMakeSpan;
+
+impl<B> MakeSpan<B> for PathOnlyMakeSpan {
+    fn make_span(&mut self, request: &Request<B>) -> tracing::Span {
+        tracing::info_span!(
+            "request",
+            method = %request.method(),
+            path = %request.uri().path(),
+        )
+    }
 }
 
 /// The OpenAPI document for the `/api` routes.
@@ -181,4 +197,54 @@ async fn security_headers(req: Request, next: Next) -> Response {
         );
     }
     res
+}
+
+#[cfg(test)]
+mod trace_tests {
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Capture(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Capture {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+        type Writer = Self;
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    #[test]
+    fn trace_span_records_path_without_query_string() {
+        let capture = Capture::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(capture.clone())
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri("/api/feed.xml?credential=secretvalue")
+            .body(())
+            .unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            let span = PathOnlyMakeSpan.make_span(&req);
+            let _enter = span.enter();
+            tracing::info!("inside request");
+        });
+        let out = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(out.contains("/api/feed.xml"), "path missing: {out}");
+        assert!(
+            !out.contains("secretvalue"),
+            "query string leaked into logs: {out}"
+        );
+    }
 }
