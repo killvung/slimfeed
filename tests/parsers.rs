@@ -354,6 +354,37 @@ fn decode_entities_numeric_named_and_unknown() {
 }
 
 #[test]
+fn decode_entities_at_scan_boundary() {
+    // Longest accepted entity name is 32 chars; one char longer is literal
+    // text, and a later real entity still decodes.
+    let at_limit = format!("&{};", "a".repeat(32));
+    assert_eq!(decode_entities(&at_limit), at_limit);
+    let over_limit = format!("&{}; &amp;", "a".repeat(33));
+    assert_eq!(
+        decode_entities(&over_limit),
+        format!("&{}; &", "a".repeat(33))
+    );
+    // Semicolon far beyond the entity window must not swallow the text.
+    let far = format!("&{}; &lt;", "x".repeat(500));
+    assert_eq!(decode_entities(&far), format!("&{}; <", "x".repeat(500)));
+    assert_eq!(decode_entities("&; &"), "&; &");
+    assert_eq!(decode_entities("trailing &amp"), "trailing &amp");
+}
+
+#[test]
+fn decode_entities_many_bare_ampersands() {
+    // Regression: bare '&' with no later ';' used to rescan the whole
+    // remainder per ampersand (quadratic). Output must be unchanged.
+    let input = "&".repeat(100_000);
+    assert_eq!(decode_entities(&input), input);
+    let mixed = format!("{} &amp; tail", "&".repeat(50_000));
+    assert_eq!(
+        decode_entities(&mixed),
+        format!("{} & tail", "&".repeat(50_000))
+    );
+}
+
+#[test]
 fn feed_xml_escaped_html_description_and_bare_ampersand() {
     let rss = r#"<rss><channel><item><title>AT&T &amp; co</title><link>https://x/1</link><description>&lt;p&gt;Tom &amp;amp; Jerry&lt;/p&gt;</description><creator>Ann</creator></item></channel></rss>"#;
     let it = parse_feed_xml(rss, 10);
