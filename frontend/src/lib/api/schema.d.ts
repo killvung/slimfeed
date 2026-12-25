@@ -999,6 +999,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Fetch capacity busy */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Upstream fetch failed */
             502: {
                 headers: {
@@ -1050,6 +1059,15 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorBody"];
                 };
             };
+            /** @description Fetch capacity busy */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
             /** @description Upstream fetch failed */
             502: {
                 headers: {
@@ -1094,7 +1112,7 @@ export interface operations {
                     "application/json": components["schemas"]["FeedItem"][];
                 };
             };
-            /** @description Unknown sort */
+            /** @description Unknown sort or offset over 5000 */
             400: {
                 headers: {
                     [name: string]: unknown;

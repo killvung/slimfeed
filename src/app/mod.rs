@@ -36,6 +36,10 @@ pub struct AppState {
     /// is unaffected. Tests may set 0.
     pub fetch_cooldown_secs: u64,
     last_manual_fetch: Arc<Mutex<HashMap<i64, Instant>>>,
+    /// Global bound on simultaneous upstream fetches, shared by manual
+    /// fetch, scheduled fetch, discover, and preview. 4 permits: each
+    /// in-flight fetch can hold a 2MB body plus parse tree.
+    pub fetch_semaphore: Arc<tokio::sync::Semaphore>,
 }
 
 impl AppState {
@@ -102,6 +106,7 @@ impl AppState {
             allow_registration,
             fetch_cooldown_secs: 30,
             last_manual_fetch: Arc::new(Mutex::new(HashMap::new())),
+            fetch_semaphore: Arc::new(tokio::sync::Semaphore::new(4)),
         })
     }
 }

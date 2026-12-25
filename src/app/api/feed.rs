@@ -16,13 +16,16 @@ const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 500;
 /// Per-user cap on hide rules.
 const MAX_RULES: usize = 100;
+/// Deepest feed page offset; beyond this the dedupe window would
+/// materialize and embed the whole corpus for one page.
+const MAX_OFFSET: usize = 5000;
 
 #[utoipa::path(
     get, path = "/api/feed", tag = "feed",
     params(FeedQuery),
     responses(
         (status = 200, description = "Newest first, from enabled connectors only; hidden excluded, cross-source duplicates collapsed", body = Vec<FeedItem>),
-        (status = 400, description = "Unknown sort", body = ErrorBody),
+        (status = 400, description = "Unknown sort or offset over 5000", body = ErrorBody),
         (status = 401, description = "Not logged in", body = ErrorBody),
     )
 )]
@@ -50,11 +53,17 @@ pub(super) async fn feed(
             )))
         }
     };
+    let offset = q.offset.unwrap_or(0);
+    if offset > MAX_OFFSET {
+        return Err(ApiError::BadRequest(format!(
+            "offset is capped at {MAX_OFFSET}"
+        )));
+    }
     let items = st.db.feed_filtered(
         uid,
         &FeedFilter {
             limit: q.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
-            offset: q.offset.unwrap_or(0),
+            offset,
             query: q.q.filter(|s| !s.trim().is_empty()),
             source: q.source,
             unread_only: q.unread.unwrap_or(false),
@@ -119,7 +128,7 @@ pub(super) async fn fetch(
             st.fetch_cooldown_secs
         )));
     }
-    let report = fetcher::fetch_all(&st.db, &st.client, uid).await?;
+    let report = fetcher::fetch_all(&st.db, &st.client, &st.fetch_semaphore, uid).await?;
     fetcher::prune(&st.db, st.retention_days);
     Ok(Json(report.into()))
 }

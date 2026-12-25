@@ -348,6 +348,7 @@ fn validate_discover_url(url: &str) -> Result<String, ApiError> {
         (status = 200, description = "Feed candidates declared by the page (or the URL itself)", body = DiscoverResult),
         (status = 400, description = "Invalid URL", body = ErrorBody),
         (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 429, description = "Fetch capacity busy", body = ErrorBody),
         (status = 502, description = "Upstream fetch failed", body = ErrorBody),
     )
 )]
@@ -358,6 +359,10 @@ pub(super) async fn discover(
 ) -> Result<Json<DiscoverResult>, ApiError> {
     let Json(body) = body?;
     let url = validate_discover_url(&body.url)?;
+    let _permit = st
+        .fetch_semaphore
+        .try_acquire()
+        .map_err(|_| ApiError::TooManyRequests("fetch capacity busy; try again shortly".into()))?;
     let text = crate::net::get_text(&st.client, &url)
         .await
         .map_err(|e| ApiError::BadGateway(e.to_string()))?;
@@ -387,6 +392,7 @@ pub(super) async fn discover(
         (status = 200, description = "First items of the feed", body = PreviewResult),
         (status = 400, description = "Invalid URL", body = ErrorBody),
         (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 429, description = "Fetch capacity busy", body = ErrorBody),
         (status = 502, description = "Upstream fetch failed", body = ErrorBody),
     )
 )]
@@ -397,6 +403,10 @@ pub(super) async fn discover_preview(
 ) -> Result<Json<PreviewResult>, ApiError> {
     let Json(body) = body?;
     let url = validate_discover_url(&body.url)?;
+    let _permit = st
+        .fetch_semaphore
+        .try_acquire()
+        .map_err(|_| ApiError::TooManyRequests("fetch capacity busy; try again shortly".into()))?;
     let text = crate::net::get_text(&st.client, &url)
         .await
         .map_err(|e| ApiError::BadGateway(e.to_string()))?;

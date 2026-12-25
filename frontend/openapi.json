@@ -566,6 +566,16 @@
               }
             }
           },
+          "429": {
+            "description": "Fetch capacity busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream fetch failed",
             "content": {
@@ -618,6 +628,16 @@
           },
           "401": {
             "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Fetch capacity busy",
             "content": {
               "application/json": {
                 "schema": {
@@ -741,7 +761,7 @@
             }
           },
           "400": {
-            "description": "Unknown sort",
+            "description": "Unknown sort or offset over 5000",
             "content": {
               "application/json": {
                 "schema": {

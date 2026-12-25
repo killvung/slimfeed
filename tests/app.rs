@@ -1697,3 +1697,64 @@ async fn manual_fetch_has_a_cooldown() {
         .unwrap();
     assert_error(r, 429).await;
 }
+
+// Slice H5: global fetch bound and feed offset cap.
+
+#[tokio::test]
+async fn feed_offset_is_capped_at_5000() {
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "pager").await;
+    let v = get_json(&c, &base, &s, "/api/feed?limit=1&offset=5000").await;
+    assert!(v.as_array().unwrap().is_empty());
+    let r = c
+        .get(format!("{base}/api/feed?limit=1&offset=5001&sort=taste"))
+        .header("cookie", &s)
+        .send()
+        .await
+        .unwrap();
+    assert_error(r, 400).await;
+}
+
+#[tokio::test]
+async fn discover_sheds_load_when_fetch_capacity_is_exhausted() {
+    // Slow upstream: each discover holds a fetch permit for ~2s.
+    let app = axum::Router::new().fallback(|| async {
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        "<rss><channel><item><title>Slow</title><link>https://slow.example/1</link></item></channel></rss>"
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow = format!("http://{}/feed.xml", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let base = spawn().await;
+    let c = client();
+    let s = register(&c, &base, "discoverer").await;
+
+    let mut inflight = Vec::new();
+    for _ in 0..4 {
+        let (c, base, s, slow) = (c.clone(), base.clone(), s.clone(), slow.clone());
+        inflight.push(tokio::spawn(async move {
+            post_json(&c, &base, &s, "/api/discover", json!({ "url": slow }))
+                .await
+                .status()
+                .as_u16()
+        }));
+    }
+    // Let the four in-flight discovers take all fetch permits.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let r = post_json(&c, &base, &s, "/api/discover", json!({ "url": slow })).await;
+    assert_error(r, 429).await;
+    let r = post_json(
+        &c,
+        &base,
+        &s,
+        "/api/discover/preview",
+        json!({ "url": slow }),
+    )
+    .await;
+    assert_error(r, 429).await;
+    for handle in inflight {
+        assert_eq!(handle.await.unwrap(), 200);
+    }
+}
