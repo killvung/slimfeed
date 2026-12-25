@@ -42,7 +42,7 @@
 	<p>
 		<label>
 			Username<br />
-			<input name="username" autocomplete="username" required bind:value={username} />
+			<input name="username" autocomplete="username" required maxlength="64" bind:value={username} />
 		</label>
 	</p>
 	<p>
@@ -53,9 +53,14 @@
 				type="password"
 				autocomplete={passwordAutocomplete}
 				required
+				maxlength="256"
+				minlength={passwordAutocomplete === 'new-password' ? 12 : undefined}
 				bind:value={password}
 			/>
 		</label>
+		{#if passwordAutocomplete === 'new-password'}
+			<br /><span class="meta">At least 12 characters.</span>
+		{/if}
 	</p>
 	{#if error}<p class="error" role="alert">{error}</p>{/if}
 	<button disabled={busy}>{title}</button>

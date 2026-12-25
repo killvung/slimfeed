@@ -14,6 +14,11 @@ use crate::connectors::{self, ConnectorDef};
 use crate::db::{DbResult, UserConnector};
 use crate::error::ApiError;
 
+/// Per-user cap on user-defined connector instances.
+const MAX_INSTANCES: usize = 200;
+/// Entries accepted in one OPML import request.
+const MAX_OPML_ENTRIES: usize = 500;
+
 /// The user's connectors: built-ins in registry order, then user-defined
 /// instances in creation order. Rows whose connector left the registry are
 /// skipped.
@@ -111,10 +116,13 @@ pub(super) async fn create(
     }
     let name = validate_name(&body.name)?;
     connectors::validate_config(def, &body.config).map_err(ApiError::BadRequest)?;
-    let existing: Vec<String> = connectors::for_user(&st.db, uid)?
-        .into_iter()
-        .map(|uc| uc.connector_id)
-        .collect();
+    let rows = connectors::for_user(&st.db, uid)?;
+    if rows.iter().filter(|uc| uc.instance_of.is_some()).count() >= MAX_INSTANCES {
+        return Err(ApiError::BadRequest(format!(
+            "instance limit reached ({MAX_INSTANCES} per user)"
+        )));
+    }
+    let existing: Vec<String> = rows.into_iter().map(|uc| uc.connector_id).collect();
     let id = connectors::instance_id(def.id, &name, &existing);
     st.db
         .create_instance(uid, &id, def.id, &name, &body.config)?;
@@ -226,13 +234,18 @@ pub(super) async fn import_opml(
 ) -> Result<Json<OpmlImportResult>, ApiError> {
     let Json(body) = body?;
     let entries = crate::opml::parse_opml(&body.opml).map_err(ApiError::BadRequest)?;
+    if entries.len() > MAX_OPML_ENTRIES {
+        return Err(ApiError::BadRequest(format!(
+            "OPML import is limited to {MAX_OPML_ENTRIES} entries per request"
+        )));
+    }
     let defs = connectors::all();
     let rss_def = defs
         .iter()
         .find(|d| d.id == "custom_rss")
         .expect("custom_rss is in the registry");
     let rows = connectors::for_user(&st.db, uid)?;
-    let mut known_urls: Vec<String> = rows
+    let mut known_urls: std::collections::HashSet<String> = rows
         .iter()
         .filter(|uc| {
             connectors::def_for(&defs, uc).is_some_and(|d| d.engine == connectors::Engine::Rss)
@@ -245,7 +258,9 @@ pub(super) async fn import_opml(
         })
         .collect();
     let mut existing_ids: Vec<String> = rows.iter().map(|uc| uc.connector_id.clone()).collect();
+    let current_instances = rows.iter().filter(|uc| uc.instance_of.is_some()).count();
     let (mut created, mut skipped, mut invalid) = (0, 0, 0);
+    let mut to_create: Vec<(String, String, String, serde_json::Value)> = Vec::new();
     for entry in entries {
         let config = serde_json::json!({ "url": entry.url });
         if connectors::validate_config(rss_def, &config).is_err() {
@@ -256,6 +271,10 @@ pub(super) async fn import_opml(
             skipped += 1;
             continue;
         }
+        if current_instances + created >= MAX_INSTANCES {
+            skipped += 1;
+            continue;
+        }
         let name: String = entry.name.trim().chars().take(80).collect();
         let name = if name.is_empty() {
             entry.url.clone()
@@ -263,12 +282,12 @@ pub(super) async fn import_opml(
             name
         };
         let id = connectors::instance_id(rss_def.id, &name, &existing_ids);
-        st.db
-            .create_instance(uid, &id, rss_def.id, &name, &config)?;
-        existing_ids.push(id);
-        known_urls.push(entry.url);
+        existing_ids.push(id.clone());
+        known_urls.insert(entry.url);
+        to_create.push((id, rss_def.id.to_string(), name, config));
         created += 1;
     }
+    st.db.create_instances(uid, &to_create)?;
     Ok(Json(OpmlImportResult {
         created,
         skipped,

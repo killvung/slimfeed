@@ -606,8 +606,17 @@ export interface operations {
                     "application/json": components["schemas"]["Me"];
                 };
             };
-            /** @description Empty username or password under 6 characters */
+            /** @description Empty username or password under 12 characters */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Registration is closed */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1156,6 +1165,15 @@ export interface operations {
             };
             /** @description Not logged in */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Manual fetch cooldown */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

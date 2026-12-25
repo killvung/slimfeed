@@ -14,6 +14,8 @@ use crate::fetcher;
 
 const DEFAULT_LIMIT: usize = 50;
 const MAX_LIMIT: usize = 500;
+/// Per-user cap on hide rules.
+const MAX_RULES: usize = 100;
 
 #[utoipa::path(
     get, path = "/api/feed", tag = "feed",
@@ -104,12 +106,19 @@ pub(super) async fn update_item(
     responses(
         (status = 200, description = "Fetches every enabled connector now", body = FetchResult),
         (status = 401, description = "Not logged in", body = ErrorBody),
+        (status = 429, description = "Manual fetch cooldown", body = ErrorBody),
     )
 )]
 pub(super) async fn fetch(
     State(st): State<AppState>,
     ApiUser(uid): ApiUser,
 ) -> Result<Json<FetchResult>, ApiError> {
+    if !st.try_begin_manual_fetch(uid) {
+        return Err(ApiError::TooManyRequests(format!(
+            "fetch cooldown: wait {}s between manual fetches",
+            st.fetch_cooldown_secs
+        )));
+    }
     let report = fetcher::fetch_all(&st.db, &st.client, uid).await?;
     fetcher::prune(&st.db, st.retention_days);
     Ok(Json(report.into()))
@@ -158,6 +167,11 @@ pub(super) async fn create_rule(
     }
     if body.action != "hide" {
         return Err(ApiError::BadRequest("only the hide action exists".into()));
+    }
+    if st.db.rules_for_user(uid)?.len() >= MAX_RULES {
+        return Err(ApiError::BadRequest(format!(
+            "rule limit reached ({MAX_RULES} per user)"
+        )));
     }
     let rule = st.db.create_rule(uid, pattern, &body.action)?;
     Ok((axum::http::StatusCode::CREATED, Json(Rule::from(rule))))

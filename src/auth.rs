@@ -28,6 +28,8 @@ pub enum AuthError {
     InvalidInput(String),
     #[error("too many authentication attempts; try again shortly")]
     RateLimited,
+    #[error("registration is closed")]
+    RegistrationClosed,
     #[error("authentication queue full; try again shortly")]
     QueueFull,
     #[error("username taken")]
@@ -91,16 +93,40 @@ pub fn validate_credentials(
             "password at most {MAX_PASSWORD_CHARS} chars"
         )));
     }
-    if registering && password.len() < 6 {
+    if registering && password.chars().count() < 12 {
         return Err(AuthError::InvalidInput(
-            "username required, password >= 6 chars".into(),
+            "username required, password >= 12 chars".into(),
         ));
     }
     Ok(())
 }
 
-pub fn register(db: &Db, username: &str, password: &str) -> Result<i64, AuthError> {
+/// Registration policy from config: closed after the first user unless
+/// `allow_registration`, and the `DEFAULT_USER` name is reserved for the
+/// first account so it cannot be squatted once registration opens.
+#[derive(Debug, Clone, Default)]
+pub struct RegistrationPolicy {
+    pub allow_registration: bool,
+    pub default_user: Option<String>,
+}
+
+/// Blocking (Argon2): call from `spawn_blocking`. The gate check runs here,
+/// on the single hash thread, so concurrent first registrations serialize
+/// and cannot both pass the zero-users check.
+pub fn register(
+    db: &Db,
+    username: &str,
+    password: &str,
+    policy: &RegistrationPolicy,
+) -> Result<i64, AuthError> {
     validate_credentials(username, password, true)?;
+    let existing = db.user_count()?;
+    if existing > 0 && !policy.allow_registration {
+        return Err(AuthError::RegistrationClosed);
+    }
+    if existing > 0 && policy.default_user.as_deref() == Some(username) {
+        return Err(AuthError::RegistrationClosed);
+    }
     let hash = hash_password(password)?;
     let user_id = db.insert_user(username, &hash)?;
     connectors::seed_for_user(db, user_id)?;

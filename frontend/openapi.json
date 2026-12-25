@@ -100,7 +100,17 @@
             }
           },
           "400": {
-            "description": "Empty username or password under 6 characters",
+            "description": "Empty username or password under 12 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Registration is closed",
             "content": {
               "application/json": {
                 "schema": {
@@ -813,6 +823,16 @@
           },
           "401": {
             "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Manual fetch cooldown",
             "content": {
               "application/json": {
                 "schema": {

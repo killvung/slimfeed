@@ -56,6 +56,7 @@ impl From<AuthError> for ApiError {
         match e {
             AuthError::InvalidInput(_) => Self::BadRequest(e.to_string()),
             AuthError::UsernameTaken => Self::Conflict(e.to_string()),
+            AuthError::RegistrationClosed => Self::Forbidden,
             AuthError::RateLimited | AuthError::QueueFull => Self::TooManyRequests(e.to_string()),
             e => Self::Internal(e.into()),
         }

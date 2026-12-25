@@ -3,8 +3,10 @@ mod session;
 mod status;
 mod web;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::Instant;
 
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::header::{HeaderName, HeaderValue};
@@ -28,6 +30,12 @@ pub struct AppState {
     pub auth_limiter: Arc<crate::auth::AuthLimiter>,
     pub retention_days: u64,
     pub default_user: Option<String>,
+    /// `ALLOW_REGISTRATION=1`: registration stays open after the first user.
+    pub allow_registration: bool,
+    /// Minimum seconds between manual fetches per user. Scheduled fetch
+    /// is unaffected. Tests may set 0.
+    pub fetch_cooldown_secs: u64,
+    last_manual_fetch: Arc<Mutex<HashMap<i64, Instant>>>,
 }
 
 impl AppState {
@@ -38,6 +46,7 @@ impl AppState {
             cfg.cookie_secure,
             cfg.retention_days,
             cfg.default_user.clone(),
+            cfg.allow_registration,
         )
     }
 
@@ -51,12 +60,20 @@ impl AppState {
             cfg.cookie_secure,
             cfg.retention_days,
             cfg.default_user.clone(),
+            cfg.allow_registration,
         )
     }
 
     /// Lets connectors fetch loopback/private/link-local URLs. Only for trusted setups.
     pub fn new_allow_private(db_path: &str) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::build(db_path, true, Config::from_env().cookie_secure, 90, None)
+        Self::build(
+            db_path,
+            true,
+            Config::from_env().cookie_secure,
+            90,
+            None,
+            false,
+        )
     }
 
     fn build(
@@ -65,6 +82,7 @@ impl AppState {
         cookie_secure: bool,
         retention_days: u64,
         default_user: Option<String>,
+        allow_registration: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut builder = reqwest::Client::builder()
             .user_agent("slimfeed/0.1 (local personal feed reader; axum)")
@@ -81,7 +99,33 @@ impl AppState {
             auth_limiter: Arc::new(crate::auth::AuthLimiter::new()),
             retention_days,
             default_user,
+            allow_registration,
+            fetch_cooldown_secs: 30,
+            last_manual_fetch: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+}
+
+impl AppState {
+    /// Records a manual fetch attempt; false when the user is still inside
+    /// the cooldown window. The attempt counts even if the fetch fails, so
+    /// retry spam is bounded too.
+    pub fn try_begin_manual_fetch(&self, user_id: i64) -> bool {
+        if self.fetch_cooldown_secs == 0 {
+            return true;
+        }
+        let now = Instant::now();
+        let mut last = self
+            .last_manual_fetch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = last.get(&user_id) {
+            if now.duration_since(*prev) < Duration::from_secs(self.fetch_cooldown_secs) {
+                return false;
+            }
+        }
+        last.insert(user_id, now);
+        true
     }
 }
 
