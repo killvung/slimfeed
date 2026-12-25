@@ -1,4 +1,6 @@
-use std::sync::OnceLock;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use argon2::password_hash::{
     rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString,
@@ -11,11 +13,23 @@ use crate::connectors;
 use crate::db::{Db, DbError, DbResult};
 
 const SESSION_TTL_SECS: i64 = 7 * 86400;
+pub const MAX_USERNAME_CHARS: usize = 64;
+pub const MAX_PASSWORD_CHARS: usize = 256;
+/// Jobs waiting for the hash thread. Beyond this, auth sheds load with 429
+/// instead of queueing credential strings without bound.
+const HASH_QUEUE_CAPACITY: usize = 16;
+const AUTH_ATTEMPTS_PER_USERNAME: usize = 10;
+const AUTH_ATTEMPTS_GLOBAL: usize = 300;
+const AUTH_ATTEMPT_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
-    #[error("username required, password >= 6 chars")]
-    InvalidInput,
+    #[error("{0}")]
+    InvalidInput(String),
+    #[error("too many authentication attempts; try again shortly")]
+    RateLimited,
+    #[error("authentication queue full; try again shortly")]
+    QueueFull,
     #[error("username taken")]
     UsernameTaken,
     #[error("password hashing failed: {0}")]
@@ -60,10 +74,33 @@ fn dummy_hash() -> &'static str {
 }
 
 /// Blocking (Argon2): call from `spawn_blocking`.
-pub fn register(db: &Db, username: &str, password: &str) -> Result<i64, AuthError> {
-    if username.trim().is_empty() || password.len() < 6 {
-        return Err(AuthError::InvalidInput);
+/// Length caps checked before rate limiting and hashing, so oversized
+/// credentials never reach the hash queue. `registering` adds the floor.
+pub fn validate_credentials(
+    username: &str,
+    password: &str,
+    registering: bool,
+) -> Result<(), AuthError> {
+    if username.trim().is_empty() || username.chars().count() > MAX_USERNAME_CHARS {
+        return Err(AuthError::InvalidInput(format!(
+            "username required, at most {MAX_USERNAME_CHARS} chars"
+        )));
     }
+    if password.chars().count() > MAX_PASSWORD_CHARS {
+        return Err(AuthError::InvalidInput(format!(
+            "password at most {MAX_PASSWORD_CHARS} chars"
+        )));
+    }
+    if registering && password.len() < 6 {
+        return Err(AuthError::InvalidInput(
+            "username required, password >= 6 chars".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub fn register(db: &Db, username: &str, password: &str) -> Result<i64, AuthError> {
+    validate_credentials(username, password, true)?;
     let hash = hash_password(password)?;
     let user_id = db.insert_user(username, &hash)?;
     connectors::seed_for_user(db, user_id)?;
@@ -119,12 +156,13 @@ pub fn user_from_api_token(db: &Db, token: &str) -> DbResult<Option<i64>> {
 /// malloc_trim hands it back after each job. Jobs queue in order.
 #[derive(Clone)]
 pub struct HashWorker {
-    sender: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+    sender: std::sync::mpsc::SyncSender<Box<dyn FnOnce() + Send>>,
 }
 
 impl HashWorker {
     pub fn spawn() -> Self {
-        let (sender, receiver) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let (sender, receiver) =
+            std::sync::mpsc::sync_channel::<Box<dyn FnOnce() + Send>>(HASH_QUEUE_CAPACITY);
         std::thread::Builder::new()
             .name("password-hash".into())
             .spawn(move || {
@@ -142,14 +180,107 @@ impl HashWorker {
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
     {
+        self.try_enqueue(job)?
+            .await
+            .map_err(|_| AuthError::Hash("hash worker stopped".into()))
+    }
+
+    /// Enqueues without blocking; a full queue sheds load as `QueueFull`.
+    fn try_enqueue<T, F>(&self, job: F) -> Result<tokio::sync::oneshot::Receiver<T>, AuthError>
+    where
+        T: Send + 'static,
+        F: FnOnce() -> T + Send + 'static,
+    {
         let (tx, rx) = tokio::sync::oneshot::channel();
         self.sender
-            .send(Box::new(move || {
+            .try_send(Box::new(move || {
                 let _ = tx.send(job());
             }))
-            .map_err(|_| AuthError::Hash("hash worker stopped".into()))?;
-        rx.await
-            .map_err(|_| AuthError::Hash("hash worker stopped".into()))
+            .map_err(|e| match e {
+                std::sync::mpsc::TrySendError::Full(_) => AuthError::QueueFull,
+                std::sync::mpsc::TrySendError::Disconnected(_) => {
+                    AuthError::Hash("hash worker stopped".into())
+                }
+            })?;
+        Ok(rx)
+    }
+}
+
+/// In-memory sliding-window limiter for login/register attempts, checked
+/// before hashing. Per username plus a global cap so rotating usernames
+/// cannot flood the hash queue either.
+#[derive(Debug)]
+pub struct AuthLimiter {
+    per_username: Mutex<HashMap<String, VecDeque<Instant>>>,
+    global: Mutex<VecDeque<Instant>>,
+    per_username_limit: usize,
+    global_limit: usize,
+    window: Duration,
+}
+
+impl AuthLimiter {
+    pub fn new() -> Self {
+        Self::with_limits(
+            AUTH_ATTEMPTS_PER_USERNAME,
+            AUTH_ATTEMPTS_GLOBAL,
+            AUTH_ATTEMPT_WINDOW,
+        )
+    }
+
+    fn with_limits(per_username_limit: usize, global_limit: usize, window: Duration) -> Self {
+        Self {
+            per_username: Mutex::new(HashMap::new()),
+            global: Mutex::new(VecDeque::new()),
+            per_username_limit,
+            global_limit,
+            window,
+        }
+    }
+
+    /// Records an attempt; `Err(RateLimited)` when either cap is hit.
+    /// Rejected attempts are not recorded, so the window can drain.
+    pub fn check(&self, username: &str) -> Result<(), AuthError> {
+        self.check_at(username, Instant::now())
+    }
+
+    fn check_at(&self, username: &str, now: Instant) -> Result<(), AuthError> {
+        let cutoff = now.checked_sub(self.window).unwrap_or(now);
+        let mut global = self.global.lock().unwrap_or_else(|e| e.into_inner());
+        while global.front().is_some_and(|t| *t <= cutoff) {
+            global.pop_front();
+        }
+        if global.len() >= self.global_limit {
+            return Err(AuthError::RateLimited);
+        }
+        let mut per_username = self.per_username.lock().unwrap_or_else(|e| e.into_inner());
+        // Bound the map itself: drop expired entries before it grows large.
+        if per_username.len() >= 4096 && !per_username.contains_key(username) {
+            per_username.retain(|_, attempts| {
+                while attempts.front().is_some_and(|t| *t <= cutoff) {
+                    attempts.pop_front();
+                }
+                !attempts.is_empty()
+            });
+            if per_username.len() >= 4096 {
+                return Err(AuthError::RateLimited);
+            }
+        }
+        let attempts = per_username.entry(username.to_string()).or_default();
+        while attempts.front().is_some_and(|t| *t <= cutoff) {
+            attempts.pop_front();
+        }
+        if attempts.len() >= self.per_username_limit {
+            return Err(AuthError::RateLimited);
+        }
+        attempts.push_back(now);
+        global.push_back(now);
+        Ok(())
+    }
+}
+
+impl Default for AuthLimiter {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -170,6 +301,51 @@ fn trim_allocator() {}
 #[cfg(test)]
 mod worker_tests {
     use super::*;
+
+    #[test]
+    fn hash_queue_sheds_load_when_full() {
+        let worker = HashWorker::spawn();
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let _blocking = worker
+            .try_enqueue(move || {
+                let _ = started_tx.send(());
+                let _ = release_rx.recv();
+            })
+            .unwrap();
+        started_rx.recv().unwrap();
+        let mut queued = Vec::new();
+        for _ in 0..HASH_QUEUE_CAPACITY {
+            queued.push(worker.try_enqueue(|| 1).unwrap());
+        }
+        assert!(matches!(
+            worker.try_enqueue(|| 1),
+            Err(AuthError::QueueFull)
+        ));
+        release_tx.send(()).unwrap();
+        drop(queued);
+    }
+
+    #[test]
+    fn auth_limiter_caps_per_username_and_globally() {
+        let limiter = AuthLimiter::with_limits(2, 3, Duration::from_secs(300));
+        let now = Instant::now();
+        assert!(limiter.check_at("alice", now).is_ok());
+        assert!(limiter.check_at("alice", now).is_ok());
+        assert!(matches!(
+            limiter.check_at("alice", now),
+            Err(AuthError::RateLimited)
+        ));
+        assert!(limiter.check_at("bob", now).is_ok());
+        // Global cap of 3 reached across usernames.
+        assert!(matches!(
+            limiter.check_at("carol", now),
+            Err(AuthError::RateLimited)
+        ));
+        // After the window passes, attempts are allowed again.
+        let later = now + Duration::from_secs(301);
+        assert!(limiter.check_at("alice", later).is_ok());
+    }
 
     #[tokio::test]
     async fn hash_worker_runs_everything_on_one_thread() {

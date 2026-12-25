@@ -1411,3 +1411,62 @@ async fn semantic_search_matches_related_terms() {
         .unwrap();
     assert_error(bad, 400).await;
 }
+
+// Slice H2: auth throttling, credential caps, body limits.
+
+#[tokio::test]
+async fn login_attempts_are_rate_limited_per_username() {
+    let base = spawn().await;
+    let c = client();
+    register(&c, &base, "victim").await;
+    // Registration counts as one attempt; 9 more reach the 10/5min cap.
+    for i in 0..9 {
+        let r = post_credentials(&c, &base, "/api/auth/login", "victim", "wrong-password").await;
+        assert_eq!(r.status(), 401, "attempt {i}");
+    }
+    let r = post_credentials(&c, &base, "/api/auth/login", "victim", "wrong-password").await;
+    assert_error(r, 429).await;
+    // A different username is not throttled by victim's attempts.
+    let r = post_credentials(
+        &c,
+        &base,
+        "/api/auth/login",
+        "someone-else",
+        "wrong-password",
+    )
+    .await;
+    assert_eq!(r.status(), 401);
+}
+
+#[tokio::test]
+async fn credential_length_caps_are_400() {
+    let base = spawn().await;
+    let c = client();
+    let long_name = "u".repeat(65);
+    let r = post_credentials(
+        &c,
+        &base,
+        "/api/auth/register",
+        &long_name,
+        "long-enough-password",
+    )
+    .await;
+    assert_error(r, 400).await;
+    let long_password = "p".repeat(257);
+    let r = post_credentials(&c, &base, "/api/auth/register", "capped", &long_password).await;
+    assert_error(r, 400).await;
+    // At the caps is accepted.
+    let name64 = "u".repeat(64);
+    let password256 = "p".repeat(256);
+    let r = post_credentials(&c, &base, "/api/auth/register", &name64, &password256).await;
+    assert_eq!(r.status(), 201);
+}
+
+#[tokio::test]
+async fn oversized_auth_body_is_413() {
+    let base = spawn().await;
+    let c = client();
+    let huge = "p".repeat(20_000);
+    let r = post_credentials(&c, &base, "/api/auth/register", "huge", &huge).await;
+    assert_eq!(r.status(), 413);
+}

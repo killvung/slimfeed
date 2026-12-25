@@ -6,7 +6,7 @@ mod web;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::Request;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::header::{HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::Response;
@@ -24,6 +24,8 @@ pub struct AppState {
     pub cookie_secure: bool,
     /// Dedicated Argon2 thread; see `auth::HashWorker`.
     pub hash_worker: crate::auth::HashWorker,
+    /// Login/register attempt limiter, checked before hashing.
+    pub auth_limiter: Arc<crate::auth::AuthLimiter>,
     pub retention_days: u64,
     pub default_user: Option<String>,
 }
@@ -76,6 +78,7 @@ impl AppState {
             client: builder.build()?,
             cookie_secure,
             hash_worker: crate::auth::HashWorker::spawn(),
+            auth_limiter: Arc::new(crate::auth::AuthLimiter::new()),
             retention_days,
             default_user,
         })
@@ -87,10 +90,22 @@ pub fn router(state: AppState) -> Router {
     api.route("/api/openapi.json", get(move || async move { Json(spec) }))
         .merge(status::routes())
         .fallback(web::spa)
+        .layer(axum::middleware::from_fn(auth_body_limit))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
         .layer(axum::middleware::from_fn(session::csrf_guard))
         .layer(TraceLayer::new_for_http())
         .layer(axum::middleware::from_fn(security_headers))
         .with_state(state)
+}
+
+/// Auth bodies are two short strings; cap them far below the global limit
+/// so credential floods cannot make the server buffer megabytes per attempt.
+/// The global 1MB limit still covers OPML import.
+async fn auth_body_limit(mut req: Request, next: Next) -> Response {
+    if req.uri().path().starts_with("/api/auth/") {
+        DefaultBodyLimit::max(16 * 1024).apply(&mut req);
+    }
+    next.run(req).await
 }
 
 /// The OpenAPI document for the `/api` routes.
