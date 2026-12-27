@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { api as defaultApi, type Api } from '#lib/api/client.ts';
 	import type { FeedItem } from '#lib/api/types.ts';
-
-	export type Density = 'compact' | 'classic' | 'card';
+	import type { Density } from '#lib/density.ts';
 
 	interface Props {
 		items: FeedItem[];
