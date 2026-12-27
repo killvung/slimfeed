@@ -30,8 +30,10 @@ fn logged_in(
     request_body = Credentials,
     responses(
         (status = 201, description = "Registered and logged in; sets the session cookie", body = Me),
-        (status = 400, description = "Empty username or password under 6 characters", body = ErrorBody),
+        (status = 400, description = "Empty username or password under 12 characters", body = ErrorBody),
+        (status = 403, description = "Registration is closed", body = ErrorBody),
         (status = 409, description = "Username taken", body = ErrorBody),
+        (status = 429, description = "Too many authentication attempts", body = ErrorBody),
     )
 )]
 pub(super) async fn register(
@@ -39,12 +41,18 @@ pub(super) async fn register(
     creds: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(Credentials { username, password }) = creds?;
+    auth::validate_credentials(&username, &password, true)?;
+    st.auth_limiter.check(&username)?;
     let db = st.db.clone();
     let name = username.clone();
     // Queue on the dedicated hash thread instead of allocating another arena.
+    let policy = auth::RegistrationPolicy {
+        allow_registration: st.allow_registration,
+        default_user: st.default_user.clone(),
+    };
     let uid = st
         .hash_worker
-        .run(move || auth::register(&db, &name, &password))
+        .run(move || auth::register(&db, &name, &password, &policy))
         .await??;
     logged_in(&st, StatusCode::CREATED, uid, username)
 }
@@ -55,6 +63,7 @@ pub(super) async fn register(
     responses(
         (status = 200, description = "Logged in; sets the session cookie", body = Me),
         (status = 401, description = "Invalid credentials", body = ErrorBody),
+        (status = 429, description = "Too many authentication attempts", body = ErrorBody),
     )
 )]
 pub(super) async fn login(
@@ -62,6 +71,8 @@ pub(super) async fn login(
     creds: Result<Json<Credentials>, JsonRejection>,
 ) -> Result<Response, ApiError> {
     let Json(Credentials { username, password }) = creds?;
+    auth::validate_credentials(&username, &password, false)?;
+    st.auth_limiter.check(&username)?;
     let db = st.db.clone();
     let name = username.clone();
     let uid = st

@@ -21,6 +21,9 @@ pub struct Config {
     /// `DEFAULT_USER`: username whose feed is public at `/api/public/feed`
     /// and on the front page. Unset disables the public page.
     pub default_user: Option<String>,
+    /// `ALLOW_REGISTRATION=1` keeps registration open after the first user.
+    /// Default off: the first account registers, then registration closes.
+    pub allow_registration: bool,
 }
 
 impl Config {
@@ -42,6 +45,7 @@ impl Config {
             default_user: env::var("DEFAULT_USER")
                 .ok()
                 .filter(|v| !v.trim().is_empty()),
+            allow_registration: flag("ALLOW_REGISTRATION"),
         }
     }
 }

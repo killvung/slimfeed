@@ -15,12 +15,15 @@ async fn spawn(allow_private: bool) -> String {
     let path = std::env::temp_dir().join(format!("fa-sec-{}-{n}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let path = path.to_string_lossy();
-    let state = if allow_private {
+    let mut state = if allow_private {
         AppState::new_allow_private(&path)
     } else {
         AppState::new(&path)
-    };
-    let app = router(state.unwrap());
+    }
+    .unwrap();
+    state.allow_registration = true;
+    state.fetch_cooldown_secs = 0;
+    let app = router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -63,7 +66,7 @@ fn client() -> reqwest::Client {
 async fn register(c: &reqwest::Client, base: &str, name: &str) -> String {
     let r = c
         .post(format!("{base}/api/auth/register"))
-        .json(&json!({ "username": name, "password": "secret123" }))
+        .json(&json!({ "username": name, "password": "secret123456" }))
         .send()
         .await
         .unwrap();
@@ -178,7 +181,7 @@ async fn cross_site_origin_is_rejected() {
     let r = c
         .post(format!("{base}/api/auth/register"))
         .header("origin", "https://evil.example")
-        .json(&json!({ "username": "csrf", "password": "secret123" }))
+        .json(&json!({ "username": "csrf", "password": "secret123456" }))
         .send()
         .await
         .unwrap();
@@ -238,7 +241,7 @@ async fn same_origin_requests_are_allowed() {
         .post(format!("{base}/api/auth/register"))
         .header("origin", &base)
         .header("sec-fetch-site", "same-origin")
-        .json(&json!({ "username": "local", "password": "secret123" }))
+        .json(&json!({ "username": "local", "password": "secret123456" }))
         .send()
         .await
         .unwrap();

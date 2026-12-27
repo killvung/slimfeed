@@ -2,13 +2,14 @@ use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 
-use crate::connectors::{self, FetchError};
+use crate::connectors::{self, ConnectorDef, FetchError};
+use crate::db::UserConnector;
 use crate::db::{Db, DbResult};
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 const ITEMS_PER_CONNECTOR: usize = 20;
-/// Bounds simultaneous upstream requests (and their response bodies) no
-/// matter how many connectors a user enables.
+/// Per-run cap on connectors in flight; the global semaphore in AppState
+/// bounds upstream requests across all runs, discover, and preview.
 const MAX_CONCURRENT_FETCHES: usize = 4;
 
 #[derive(Debug)]
@@ -43,38 +44,48 @@ impl FetchReport {
 /// Fetches every enabled connector for the user concurrently, stores the items,
 /// records per-connector health, and records the run. Conditional requests use
 /// the stored ETag/Last-Modified, so unchanged sources cost a 304.
-pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbResult<FetchReport> {
+pub async fn fetch_all(
+    db: &Db,
+    client: &reqwest::Client,
+    fetch_semaphore: &tokio::sync::Semaphore,
+    user_id: i64,
+) -> DbResult<FetchReport> {
     let defs = connectors::all();
-    let futs = connectors::for_user(db, user_id)?
+    let enabled: Vec<(UserConnector, &ConnectorDef)> = connectors::for_user(db, user_id)?
         .into_iter()
         .filter(|uc| uc.enabled)
         .filter_map(|uc| {
             let def = connectors::def_for(&defs, &uc)?;
-            Some(async move {
-                let fetched = tokio::time::timeout(
-                    FETCH_TIMEOUT,
-                    connectors::fetch_one_conditional(
-                        client,
-                        def,
-                        &uc.config,
-                        ITEMS_PER_CONNECTOR,
-                        uc.etag.as_deref(),
-                        uc.last_modified.as_deref(),
-                    ),
-                )
-                .await
-                .unwrap_or(Err(FetchError::Timeout));
-                (uc.connector_id, fetched)
-            })
+            Some((uc, def))
+        })
+        .collect();
+    let mut futs = Vec::new();
+    for (index, (uc, def)) in enabled.into_iter().enumerate() {
+        futs.push(async move {
+            // Wait for a global fetch permit; discover/preview shed load
+            // instead, but a fetch run queues behind other work.
+            let _permit = fetch_semaphore.acquire().await.ok();
+            let fetched = tokio::time::timeout(
+                FETCH_TIMEOUT,
+                connectors::fetch_one_conditional(
+                    client,
+                    def,
+                    &uc.config,
+                    ITEMS_PER_CONNECTOR,
+                    uc.etag.as_deref(),
+                    uc.last_modified.as_deref(),
+                ),
+            )
+            .await
+            .unwrap_or(Err(FetchError::Timeout));
+            (index, uc.connector_id, fetched)
         });
-    // buffered keeps registry order in the report while capping concurrency.
-    let results: Vec<_> = stream::iter(futs)
-        .buffered(MAX_CONCURRENT_FETCHES)
-        .collect()
-        .await;
-
-    let mut outcomes = Vec::new();
-    for (id, fetched) in results {
+    }
+    // Store each connector's items as it completes instead of retaining
+    // every result first; outcomes are re-sorted into registry order.
+    let mut stream = stream::iter(futs).buffer_unordered(MAX_CONCURRENT_FETCHES);
+    let mut outcomes: Vec<(usize, ConnectorOutcome)> = Vec::new();
+    while let Some((index, id, fetched)) = stream.next().await {
         let result = match fetched {
             Ok(f) => {
                 let stored = if f.not_modified {
@@ -109,11 +120,16 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
                 Err(msg)
             }
         };
-        outcomes.push(ConnectorOutcome {
-            connector_id: id,
-            result,
-        });
+        outcomes.push((
+            index,
+            ConnectorOutcome {
+                connector_id: id,
+                result,
+            },
+        ));
     }
+    outcomes.sort_by_key(|(index, _)| *index);
+    let outcomes: Vec<ConnectorOutcome> = outcomes.into_iter().map(|(_, o)| o).collect();
     tracing::info!(user_id, connectors = outcomes.len(), "fetch run finished");
     let report = FetchReport { outcomes };
     db.record_fetch(user_id, &report.summary())?;
@@ -122,10 +138,14 @@ pub async fn fetch_all(db: &Db, client: &reqwest::Client, user_id: i64) -> DbRes
 
 /// One scheduled pass over every user. Sequential per user; the per-user
 /// fetch already caps upstream concurrency.
-pub async fn fetch_all_users(db: &Db, client: &reqwest::Client) -> DbResult<usize> {
+pub async fn fetch_all_users(
+    db: &Db,
+    client: &reqwest::Client,
+    fetch_semaphore: &tokio::sync::Semaphore,
+) -> DbResult<usize> {
     let mut runs = 0;
     for user_id in db.all_user_ids()? {
-        match fetch_all(db, client, user_id).await {
+        match fetch_all(db, client, fetch_semaphore, user_id).await {
             Ok(_) => runs += 1,
             Err(e) => tracing::error!(user_id, error = %e, "scheduled fetch failed"),
         }

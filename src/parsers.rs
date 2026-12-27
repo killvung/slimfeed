@@ -107,23 +107,24 @@ pub fn decode_entities(text: &str) -> String {
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
         rest = &rest[start..];
-        let decoded = rest[1..]
-            .find(';')
-            .filter(|&end| end <= 32)
-            .and_then(|end| {
-                let name = &rest[1..=end];
-                let ch = match name.strip_prefix('#') {
-                    Some(num) => {
-                        let n = match num.strip_prefix(['x', 'X']) {
-                            Some(hex) => u32::from_str_radix(hex, 16).ok(),
-                            None => num.parse().ok(),
-                        };
-                        n.and_then(char::from_u32).map(String::from)
-                    }
-                    None => named_entity(name).map(String::from),
-                };
-                ch.map(|c| (c, end + 2))
-            });
+        // Only scan the entity window: a ';' further than 32 chars of name
+        // cannot be an entity, and scanning to end-of-string per bare '&'
+        // is quadratic on hostile feed text.
+        let window = &rest.as_bytes()[1..rest.len().min(34)];
+        let decoded = window.iter().position(|&b| b == b';').and_then(|end| {
+            let name = &rest[1..=end];
+            let ch = match name.strip_prefix('#') {
+                Some(num) => {
+                    let n = match num.strip_prefix(['x', 'X']) {
+                        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+                        None => num.parse().ok(),
+                    };
+                    n.and_then(char::from_u32).map(String::from)
+                }
+                None => named_entity(name).map(String::from),
+            };
+            ch.map(|c| (c, end + 2))
+        });
         match decoded {
             Some((c, len)) => {
                 out.push_str(&c);

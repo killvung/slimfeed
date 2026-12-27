@@ -45,6 +45,16 @@
                 }
               }
             }
+          },
+          "429": {
+            "description": "Too many authentication attempts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
@@ -90,7 +100,17 @@
             }
           },
           "400": {
-            "description": "Empty username or password under 6 characters",
+            "description": "Empty username or password under 12 characters",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Registration is closed",
             "content": {
               "application/json": {
                 "schema": {
@@ -101,6 +121,16 @@
           },
           "409": {
             "description": "Username taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many authentication attempts",
             "content": {
               "application/json": {
                 "schema": {
@@ -536,6 +566,16 @@
               }
             }
           },
+          "429": {
+            "description": "Fetch capacity busy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
           "502": {
             "description": "Upstream fetch failed",
             "content": {
@@ -588,6 +628,16 @@
           },
           "401": {
             "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Fetch capacity busy",
             "content": {
               "application/json": {
                 "schema": {
@@ -711,7 +761,7 @@
             }
           },
           "400": {
-            "description": "Unknown sort",
+            "description": "Unknown sort or offset over 5000",
             "content": {
               "application/json": {
                 "schema": {
@@ -793,6 +843,16 @@
           },
           "401": {
             "description": "Not logged in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Manual fetch cooldown",
             "content": {
               "application/json": {
                 "schema": {
