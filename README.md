@@ -22,13 +22,56 @@ I built this to learn low-level development. My machines do not have much RAM, a
 - Data is stored in a single SQLite file.
 - No API keys needed for any source.
 
-## Requirements
+## System requirements
+
+Runtime: one binary plus a writable directory for the SQLite file. No
+Node.js, no database server, no API keys. SQLite and the web UI are
+built into the binary. Linux on x86_64 or aarch64; build for the same
+OS and CPU type as the machine that will run it.
+
+Measured on the release build (build VM, 10,000 seeded items): idle
+about 11 MB RSS, fetch peak about 15 MB fetching all connectors, cold
+start about 23 ms, binary about 11 to 14 MB depending on platform,
+database about 2.7 MB per 10,000 items. Unsaved items are pruned after
+90 days by default, so disk use levels off; budget roughly 100 MB free
+for binary, database, and growth (estimate).
+
+| Resource | Minimum | Recommended |
+| --- | --- | --- |
+| RAM allocation | 64 MB | 128 MB single user, 256 MB comfortable |
+| CPU | 1/8 OCPU (small free-tier VM) | 1 vCPU |
+| Disk | 50 MB free | 100 MB free |
+| Network | outbound HTTPS to your sources | same |
+
+RAM tiers, honestly: reading and fetching fit in about 15 MB, so a
+32 MB cap covers normal use, but password hashing is the peak. Argon2
+uses about 19 MB while a login runs; hashes are serialized on one
+dedicated thread (queue of 16, then `429`), so concurrent logins queue
+instead of multiplying memory, and peak during hashing measured about
+56 MB under a login storm. That is why 64 MB is the minimum allocation
+and 128 MB the recommendation: a hard 32 MB cap can kill the process
+mid-login. The systemd example below uses `MemoryMax=256M`.
+
+CPU: on a 1/8 OCPU free-tier VM, feed throughput is estimated at
+60 to 85 requests per second for 50-item pages, far above single-user
+reading. Logins are deliberately slow (Argon2) and serialized, about
+one per second. Fetching is bounded at 4 upstream requests at once
+with a 2 MB cap per response body, and unchanged sources answer 304
+to conditional requests, so scheduled fetches use little bandwidth.
+
+## Build requirements
 
 - [Rust](https://rustup.rs) (stable)
 - [bun](https://bun.sh)
 - Google Chrome, only for the end-to-end test
 
 SQLite is bundled, so you do not need to install it.
+
+Building needs far more than running: a single-core release build
+measured about 523 MB peak RAM, and on a 1 GB free-tier VM it is
+estimated at 45 to 60 minutes with out-of-memory risk at default
+parallelism. Build on a bigger machine or in CI and copy the binary
+over; see "Build somewhere else" below.
 
 ## Quick start
 
