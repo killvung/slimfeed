@@ -60,6 +60,6 @@
 
 	.density-toggle button[aria-pressed='true'] {
 		background: var(--accent);
-		color: #ffffff;
+		color: var(--accent-fg);
 	}
 </style>
