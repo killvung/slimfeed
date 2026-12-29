@@ -2,7 +2,7 @@
 //! user's RSS sources back out. Deliberately small; folders flatten.
 
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{Reader, XmlVersion};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpmlEntry {
@@ -31,7 +31,7 @@ pub fn parse_opml(xml: &str) -> Result<Vec<OpmlEntry>, String> {
                     for attr in e.attributes().flatten() {
                         let key = String::from_utf8_lossy(attr.key.as_ref()).to_lowercase();
                         let value = attr
-                            .unescape_value()
+                            .normalized_value(XmlVersion::Implicit1_0)
                             .map(|v| v.into_owned())
                             .unwrap_or_default();
                         match key.as_str() {
@@ -103,6 +103,23 @@ mod tests {
                 url: "https://x.example/f?a=1&b=2".into()
             }]
         );
+    }
+
+    #[test]
+    fn many_attributes_and_duplicate_xml_url_first_wins() {
+        // Regression for RUSTSEC-2026-0194 (quadratic duplicate-attribute
+        // checking in quick-xml before 0.41); first xmlUrl wins, as before.
+        let mut junk = String::new();
+        for i in 0..20_000 {
+            junk.push_str(&format!(" a{i}=\"x\""));
+        }
+        let xml = format!(
+            "<opml><body><outline text=\"Feed\" xmlUrl=\"https://first.example/f\" \
+             xmlUrl=\"https://second.example/f\"{junk}/></body></opml>"
+        );
+        let entries = parse_opml(&xml).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].url, "https://first.example/f");
     }
 
     #[test]

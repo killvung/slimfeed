@@ -62,32 +62,43 @@ describe('FeedList', () => {
 		expect(screen.getByText('<a href="javascript:alert(3)">click</a>')).toBeInTheDocument();
 	});
 
-	it('shows source, author, date and score in the meta line', () => {
+	it('shows source chip, author, relative time and score in the meta line', () => {
+		const twoHoursAgo = Math.floor(Date.now() / 1000) - 2 * 3600;
 		render(FeedList, {
-			items: [item({ source_id: 'reddit', author: 'alice', published_at: 1796119200, score: 42 })]
+			items: [item({ source_id: 'reddit', author: 'alice', published_at: twoHoursAgo, score: 42 })]
 		});
 
-		expect(screen.getByText('[reddit] alice 2026-12-01 10:00 UTC score 42')).toBeInTheDocument();
+		expect(screen.getByRole('button', { name: 'Filter to reddit' })).toHaveTextContent('reddit');
+		expect(screen.getByText(/alice/)).toBeInTheDocument();
+		const time = screen.getByText('2h ago');
+		expect(time).toHaveAttribute('title', expect.stringContaining('UTC'));
+		expect(screen.getByText('score 42')).toBeInTheDocument();
 	});
 
-	it('shows the description as plain text before the body', () => {
+	it('omits score and thumbnail when the source provides none', () => {
+		const { container } = render(FeedList, {
+			items: [item({ title: 'Plain', score: null, thumbnail_url: null })]
+		});
+
+		expect(screen.queryByText(/score/)).toBeNull();
+		expect(container.querySelector('img')).toBeNull();
+	});
+
+	it('shows the description as the plain-text excerpt, not the body', () => {
 		const { container } = render(FeedList, {
 			items: [item({ description: 'A <b>short</b> teaser', body: 'Full body' })]
 		});
 
-		const description = screen.getByText('A <b>short</b> teaser');
-		expect(description).toHaveClass('description');
+		const excerpt = screen.getByText('A <b>short</b> teaser');
+		expect(excerpt).toHaveClass('excerpt');
 		expect(container.querySelector('b')).toBeNull();
-		const body = screen.getByText('Full body');
-		expect(
-			description.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING
-		).toBeTruthy();
+		expect(screen.queryByText('Full body')).toBeNull();
 	});
 
-	it('renders no description paragraph when there is none', () => {
+	it('renders no excerpt paragraph when there is none', () => {
 		const { container } = render(FeedList, { items: [item({ description: null })] });
 
-		expect(container.querySelector('.description')).toBeNull();
+		expect(container.querySelector('.excerpt')).toBeNull();
 	});
 
 	it('truncates long bodies to 280 characters', () => {
@@ -101,7 +112,7 @@ describe('FeedList', () => {
 	it('shows an empty state', () => {
 		render(FeedList, { items: [] });
 
-		expect(screen.getByText('No items yet — press Fetch now.')).toBeInTheDocument();
+		expect(screen.getByText('No items yet. Press Fetch now.')).toBeInTheDocument();
 	});
 });
 
@@ -164,5 +175,81 @@ describe('FeedList thumbnails', () => {
 			items: [item({ title: 'Pic', thumbnail_url: 'https://t.example/thumb.jpg' })]
 		});
 		expect(screen.getByRole('img')).toHaveAttribute('src', 'https://t.example/thumb.jpg');
+	});
+});
+
+describe('FeedList Classic density (default)', () => {
+	it('orders meta, title, excerpt, also-in, actions', () => {
+		const { container } = render(FeedList, {
+			items: [
+				item({
+					title: 'Story title',
+					url: 'https://x.example/story',
+					description: 'The excerpt text',
+					also_in: ['lemmy'],
+					discussion_url: 'https://news.ycombinator.com/item?id=1'
+				})
+			]
+		});
+
+		const row = container.querySelector('.feed-row');
+		expect(row).toHaveClass('density-classic');
+		const order = ['.meta-line', '.row-title', '.excerpt', '.also-in', '.action-row'].map((sel) =>
+			row?.querySelector(sel)
+		);
+		for (const el of order) expect(el).not.toBeNull();
+		for (let i = 0; i + 1 < order.length; i++) {
+			expect(
+				order[i]!.compareDocumentPosition(order[i + 1]!) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+		}
+	});
+
+	it('clamps the excerpt to two lines', () => {
+		render(FeedList, { items: [item({ description: 'long '.repeat(60) })] });
+		expect(screen.getByText(/long long/)).toHaveClass('excerpt');
+	});
+
+	it('dims read items', () => {
+		const { container } = render(FeedList, { items: [item({ read_at: 1796119200 })] });
+		expect(container.querySelector('.feed-row')).toHaveClass('read');
+	});
+
+	it('source chip click reports the source for solo-filtering', async () => {
+		const onsource = vi.fn();
+		render(FeedList, { items: [item({ source_id: 'lemmy' })], onsource });
+		await fireEvent.click(screen.getByRole('button', { name: 'Filter to lemmy' }));
+		expect(onsource).toHaveBeenCalledWith('lemmy');
+	});
+});
+
+describe('FeedList Compact and Card densities', () => {
+	it('compact is one line: meta and title only', () => {
+		const { container } = render(FeedList, {
+			items: [
+				item({
+					title: 'Compact story',
+					description: 'Hidden excerpt',
+					thumbnail_url: 'https://t.example/thumb.jpg'
+				})
+			],
+			density: 'compact'
+		});
+
+		expect(container.querySelector('.feed-row')).toHaveClass('density-compact');
+		expect(screen.getByText('Compact story')).toBeInTheDocument();
+		expect(screen.queryByText('Hidden excerpt')).toBeNull();
+		expect(container.querySelector('img')).toBeNull();
+		expect(screen.queryByRole('button', { name: /save/i })).toBeNull();
+	});
+
+	it('card shows the larger thumbnail treatment', () => {
+		const { container } = render(FeedList, {
+			items: [item({ title: 'Card story', thumbnail_url: 'https://t.example/big.jpg' })],
+			density: 'card'
+		});
+
+		expect(container.querySelector('.feed-row')).toHaveClass('density-card');
+		expect(screen.getByRole('img')).toHaveClass('thumb-large');
 	});
 });

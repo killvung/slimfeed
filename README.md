@@ -13,11 +13,11 @@ I built this to learn low-level development. My machines have little RAM, and mo
 - Add your own sources: extra instances of any connector (a second RSS feed, another Lemmy instance), OPML import/export, feed autodiscovery from a website URL with preview.
 - Per-source fetch health: last success, last error, consecutive failures.
 - Read/save/hide with keyboard (j/k/o/r/s/h), search, filters, sort by score, pagination, discussion links, cross-source dedupe, hide rules. Unsaved items are pruned after 90 days by default.
-- Thumbnails, a daily digest, a cozy Snug Rounded theme (warm cream, sage/blush pastels, pillow corners, warm dark variant), installable PWA shell.
+- Thumbnails, a daily digest, and an installable PWA shell.
+- Utilitarian Rounded theme (white, gray meta, blue links, flat, rounded rows, system sans, no bundled font) with light and dark variants. Feed density toggle: Compact, Classic (default), Card, persisted per browser. Clicking a source chip solo-filters the feed to that source.
 - Outbound RSS plus a feed-only token for other readers. The token reads the outbound RSS and nothing else.
 - Optional public front page: one account's feed, no login.
 - Local AI, no model download: story clustering, "for you" taste ranking from saved/read items, semantic search. All from hashed token/trigram embeddings computed in-process.
-- No API keys for any source.
 
 ## System requirements
 

@@ -605,6 +605,9 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
     }
     let mut reader = Reader::from_str(xml);
     reader.config_mut().check_end_names = false;
+    // Feeds in the wild carry bare ampersands ("AT&T"); keep them as text
+    // instead of erroring, as quick-xml 0.36 did.
+    reader.config_mut().allow_dangling_amp = true;
     let mut out: Vec<ItemDraft> = vec![];
     let mut cur: Option<F> = None;
     let mut buf = String::new();
@@ -672,6 +675,12 @@ pub fn parse_feed_xml(xml: &str, limit: usize) -> Vec<ItemDraft> {
             // Raw text is decoded leniently: feeds often use HTML entities XML doesn't define.
             Ok(Event::Text(e)) => {
                 buf.push_str(&decode_entities(&String::from_utf8_lossy(&e)));
+            }
+            // quick-xml 0.41 splits entity references out of text events;
+            // decode through the same bounded table as raw text.
+            Ok(Event::GeneralRef(e)) => {
+                let name = String::from_utf8_lossy(&e);
+                buf.push_str(&decode_entities(&format!("&{name};")));
             }
             Ok(Event::CData(e)) => {
                 buf.push_str(&String::from_utf8_lossy(&e));

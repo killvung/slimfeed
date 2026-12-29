@@ -6,6 +6,8 @@
 	import AddConnector from '#lib/components/AddConnector.svelte';
 	import ClustersPanel from '#lib/components/ClustersPanel.svelte';
 	import ConnectorCard from '#lib/components/ConnectorCard.svelte';
+	import DensityToggle from '#lib/components/DensityToggle.svelte';
+	import type { Density } from '#lib/density.ts';
 	import FeedList from '#lib/components/FeedList.svelte';
 	import DigestPanel from '#lib/components/DigestPanel.svelte';
 	import DiscoverPanel from '#lib/components/DiscoverPanel.svelte';
@@ -23,6 +25,8 @@
 	let savedOnly = $state(false);
 	let sort = $state<'new' | 'score' | 'taste'>('new');
 	let semantic = $state(false);
+	let density = $state<Density>('classic');
+	let sourceFilter = $state('');
 	const PAGE = 50;
 
 	async function loadConnectors() {
@@ -38,6 +42,7 @@
 					limit: PAGE,
 					offset,
 					q: query.trim() || undefined,
+					source: sourceFilter || undefined,
 					unread: unreadOnly || undefined,
 					saved: savedOnly || undefined,
 					sort,
@@ -61,7 +66,7 @@
 	});
 </script>
 
-<h1>Dashboard — {session.user?.username}</h1>
+<h1>Dashboard: {session.user?.username}</h1>
 <button type="button" onclick={logout}>Log out</button>
 {#if error}<p class="error" role="alert">{error}</p>{/if}
 
@@ -101,7 +106,29 @@
 	</label>
 	<span class="meta">keys: j/k move, o open, r read, s save, h hide</span>
 </p>
-<FeedList {items} onchanged={() => loadFeed()} />
+<p>
+	<DensityToggle onchange={(next) => (density = next)} />
+	{#if sourceFilter}
+		<button
+			type="button"
+			onclick={() => {
+				sourceFilter = '';
+				void loadFeed();
+			}}
+		>
+			Only {sourceFilter} (clear)
+		</button>
+	{/if}
+</p>
+<FeedList
+	{items}
+	{density}
+	onchanged={() => loadFeed()}
+	onsource={(sourceId) => {
+		sourceFilter = sourceId;
+		void loadFeed();
+	}}
+/>
 {#if items.length >= PAGE}
 	<button type="button" onclick={() => loadFeed(items.length)}>Load more</button>
 {/if}

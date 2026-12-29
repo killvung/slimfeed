@@ -598,3 +598,22 @@ fn sources_without_native_description_leave_it_empty() {
     assert_eq!(it[0].description, None);
     assert_eq!(it[0].body.as_deref(), Some("self"));
 }
+
+#[test]
+fn feed_xml_many_attributes_and_duplicate_href_first_wins() {
+    // Regression for RUSTSEC-2026-0194: a hostile tag carrying tens of
+    // thousands of attributes must parse in linear time (duplicate-name
+    // checking in quick-xml before 0.41 was O(N^2) per tag), and a
+    // duplicated href keeps the first value, as before.
+    let mut junk = String::new();
+    for i in 0..20_000 {
+        junk.push_str(&format!(" a{i}=\"x\""));
+    }
+    let atom = format!(
+        "<feed><entry><title>T</title><link href=\"https://first.example/\" \
+         href=\"https://second.example/\"{junk}/></entry></feed>"
+    );
+    let items = parse_feed_xml(&atom, 10);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].url, "https://first.example/");
+}
