@@ -1,35 +1,71 @@
 # slimfeed
 
-A small self-hosted feed reader. It pulls posts from Hacker News, Lemmy, RSS and other public sources into one page.
+A small self-hosted feed reader. It pulls Hacker News, Lemmy, RSS, and other public sources into one page.
 
 ## Why this exists
 
-I built this to learn low-level development. My machines do not have much RAM, and most JavaScript stacks I tried used a lot of it just to sit idle. So the server is written in Rust. It is a single binary, it uses SQLite in a file, and it does not need Node.js at runtime. The web UI is built ahead of time and stored inside the binary.
+I built this to learn low-level development. My machines have little RAM, and most JavaScript stacks I tried used a lot of it at idle. So the server is Rust: one binary, SQLite in a file, no Node.js at runtime. The web UI is built ahead of time and stored inside the binary.
 
 ## Features
 
-- User accounts with password login.
-- Each user picks their own sources (connectors) and settings.
-- Fetch on demand with one button, or on a schedule (every 30 minutes by default). Unchanged sources answer 304 to conditional requests, so scheduled fetches stay cheap.
-- Add your own sources: extra instances of any connector with settings (a second RSS feed, another Lemmy instance), OPML import/export, and feed autodiscovery from a website URL with preview.
+- User accounts with password login. Each user picks their own sources (connectors) and settings.
+- Fetch with one button or on a schedule (every 30 minutes by default). Unchanged sources answer 304 to conditional requests, so scheduled fetches stay cheap.
+- Add your own sources: extra instances of any connector (a second RSS feed, another Lemmy instance), OPML import/export, feed autodiscovery from a website URL with preview.
 - Per-source fetch health: last success, last error, consecutive failures.
-- Reading state: read/save/hide with keyboard (j/k/o/r/s/h), search, filters, sort by score, pagination, discussion links, cross-source dedupe, and hide rules. Unsaved items are pruned after 90 days by default.
-- Thumbnails, a daily digest of top items, and an installable PWA shell.
+- Read/save/hide with keyboard (j/k/o/r/s/h), search, filters, sort by score, pagination, discussion links, cross-source dedupe, hide rules. Unsaved items are pruned after 90 days by default.
+- Thumbnails, a daily digest, and an installable PWA shell.
 - Utilitarian Rounded theme (white, gray meta, blue links, flat, rounded rows, system sans, no bundled font) with light and dark variants. Feed density toggle: Compact, Classic (default), Card, persisted per browser. Clicking a source chip solo-filters the feed to that source.
-- Outbound RSS of your feed plus a feed-only token for other readers. The token reads the outbound RSS and nothing else.
-- Optional public front page showing one account's feed without login.
-- Local AI, no model download: story clustering, "for you" taste ranking from saved/read items, and semantic search, all from hashed token/trigram embeddings computed in-process.
-- One binary. The web UI is built into it.
-- Data is stored in a single SQLite file.
-- No API keys needed for any source.
+- Outbound RSS plus a feed-only token for other readers. The token reads the outbound RSS and nothing else.
+- Optional public front page: one account's feed, no login.
+- Local AI, no model download: story clustering, "for you" taste ranking from saved/read items, semantic search. All from hashed token/trigram embeddings computed in-process.
 
-## Requirements
+## System requirements
+
+One binary plus a writable directory for the SQLite file. No Node.js,
+no database server, no API keys. SQLite and the web UI are built in.
+Linux on x86_64 or aarch64. Build for the OS and CPU type that will
+run it.
+
+Measured, release build on the build VM with 10,000 seeded items: idle
+about 11 MB RSS, fetch peak about 15 MB, cold start about 23 ms, binary
+11 to 14 MB by platform, database about 2.7 MB per 10,000 items.
+Unsaved items are pruned after 90 days by default, so disk use levels
+off. Budget roughly 100 MB free (estimate).
+
+| Resource | Minimum | Recommended |
+| --- | --- | --- |
+| RAM allocation | 64 MB | 128 MB single user, 256 MB comfortable |
+| CPU | 1/8 OCPU (small free-tier VM) | 1 vCPU |
+| Disk | 50 MB free | 100 MB free |
+| Network | outbound HTTPS to your sources | same |
+
+Password hashing sets the RAM floor. Reading and fetching fit in about
+15 MB, so a 32 MB cap covers normal use. Argon2 uses about 19 MB per
+login. Hashes run on one dedicated thread (queue of 16, then `429`), so
+concurrent logins queue instead of multiplying memory. Peak during
+hashing measured about 56 MB under a login storm. Hence 64 MB minimum,
+128 MB recommended: a hard 32 MB cap can kill the process mid-login.
+The systemd example below uses `MemoryMax=256M`.
+
+CPU: on a 1/8 OCPU free-tier VM, feed throughput is an estimated 60 to
+85 requests per second for 50-item pages, far above single-user reading.
+Logins are slow by design (Argon2) and serialized, about one per second.
+Fetching caps at 4 upstream requests at once and 2 MB per response body.
+Unchanged sources answer 304, so scheduled fetches use little bandwidth.
+
+## Build requirements
 
 - [Rust](https://rustup.rs) (stable)
 - [bun](https://bun.sh)
 - Google Chrome, only for the end-to-end test
 
-SQLite is bundled, so you do not need to install it.
+SQLite is bundled. Do not install it.
+
+Building needs far more than running. A single-core release build
+measured about 523 MB peak RAM. On a 1 GB free-tier VM it takes an
+estimated 45 to 60 minutes and can run out of memory at default
+parallelism. Build on a bigger machine or in CI, copy the binary over.
+See "Build somewhere else" below.
 
 ## Quick start
 
@@ -49,7 +85,7 @@ Open http://127.0.0.1:3000, register an account, and click "Fetch now".
 Passwords must be at least 12 characters. Registration closes after the
 first account; set `ALLOW_REGISTRATION=1` to keep it open for more users.
 
-Note: the web UI is copied into the binary at compile time. If you run `cargo build` before `bun run build`, the server will reply "frontend not built". Build the frontend again and rebuild the binary whenever you change the UI.
+The web UI is copied into the binary at compile time. Run `cargo build` before `bun run build` and the server replies "frontend not built". After any UI change, rebuild the frontend, then the binary.
 
 ## Development
 
@@ -69,11 +105,11 @@ bun install
 bun run dev
 ```
 
-Open http://localhost:5173. The dev server forwards `/api` and `/healthz` to the backend, and the UI reloads when you edit it.
+Open http://localhost:5173. The dev server forwards `/api` and `/healthz` to the backend. The UI reloads on edit.
 
-To format the code, run `cargo fmt` for the backend and `bun run format` in `frontend/` for the frontend. `bun run lint` checks the frontend formatting without changing files.
+Format with `cargo fmt` (backend) and `bun run format` in `frontend/`. `bun run lint` checks frontend formatting without changing files.
 
-One command runs everything CI runs: formatting check, Clippy with warnings as errors, backend tests, and the frontend lint, type check, and unit tests.
+`make check` runs everything CI runs: formatting, Clippy with warnings as errors, backend tests, frontend lint, type check, unit tests.
 
 ```bash
 make check
@@ -81,7 +117,7 @@ make check
 
 ## Configuration
 
-Set these environment variables before starting the server.
+Set these before starting the server.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
@@ -104,9 +140,9 @@ PORT=8080 DB_PATH=data.db ./target/release/slimfeed
 
 ## Running on small machines
 
-The server fits on machines with less than 750 MB of RAM, like a small VPS, a free-tier cloud VM, or a Raspberry Pi.
+The server fits machines under 750 MB of RAM: a small VPS, a free-tier cloud VM, a Raspberry Pi.
 
-These numbers come from one quick run of the release build on a Mac (Apple Silicon) with an in-memory database. They are not a formal benchmark.
+One quick run, release build on a Mac (Apple Silicon), in-memory database. Not a formal benchmark.
 
 | What | Size |
 | --- | --- |
@@ -117,19 +153,21 @@ These numbers come from one quick run of the release build on a Mac (Apple Silic
 | Memory after one register or login | about 31 MB |
 | Memory after 8 logins at the same time | hashes queue one at a time, see below |
 
-Password hashing (argon2) uses about 19 MB per login while it runs. That is the main thing that makes memory grow, so hashes run one at a time: extra logins queue (up to 16 waiting, then
-`429`) instead of allocating. Login and register attempts are limited to
-10 per username per 5 minutes. Fetching is bounded too: 4 upstream
-requests at once across manual fetch, scheduled fetch, and discovery,
-with a 2 MB cap per response body. Manual fetches have a 30-second
-cooldown per user; scheduled fetches do not. Per-user caps: 200
-connector instances, 100 hide rules, 500 entries per OPML import.
+Argon2 hashing uses about 19 MB per login. It drives memory growth, so
+hashes run one at a time. Extra logins queue (16 waiting, then `429`)
+instead of allocating. Login and register attempts cap at 10 per
+username per 5 minutes. Fetching caps at 4 upstream requests at once
+across manual fetch, scheduled fetch, and discovery, 2 MB per response
+body. Manual fetches have a 30-second cooldown per user. Scheduled
+fetches do not. Per-user caps: 200 connector instances, 100 hide rules,
+500 entries per OPML import.
 
-The frontend's `node_modules` folder is about 180 MB on disk, but it is only needed to build the UI. Nothing from it runs on the server.
+`node_modules` is about 180 MB on disk. It only builds the UI. Nothing
+from it runs on the server.
 
 ### Build somewhere else
 
-Compiling Rust and running `bun install` can use more than 750 MB. Build on a bigger machine or in CI with the same OS and CPU type, then copy the one file:
+Compiling Rust and running `bun install` can pass 750 MB. Build on a bigger machine or in CI, same OS and CPU type, then copy the one file:
 
 ```bash
 scp target/release/slimfeed server:
@@ -172,7 +210,7 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now slimfeed
 ```
 
-`StateDirectory` creates `/var/lib/slimfeed` for the database. `MemoryMax=256M` is an example cap. Raise it if many people log in at once.
+`StateDirectory` creates `/var/lib/slimfeed` for the database. `MemoryMax=256M` is an example cap. Raise it for many simultaneous logins.
 
 Tips:
 
@@ -181,7 +219,7 @@ Tips:
 
 ## Connectors
 
-Hacker News, Lemmy (lemmy.world) and BBC News are turned on for new users. Turn others on from the dashboard. Some connectors have a setting you can change.
+Hacker News, Lemmy (lemmy.world), and BBC News are on for new users. Turn others on from the dashboard. Some have a setting you can change.
 
 | Id | Source | Setting | On by default |
 | --- | --- | --- | --- |
@@ -207,15 +245,15 @@ Hacker News, Lemmy (lemmy.world) and BBC News are turned on for new users. Turn 
 | `custom_rss` | Any RSS or Atom feed | `url` | |
 | `reddit` | Reddit subreddit (experimental) | `subreddit` | |
 
-Each fetch gets up to 20 items per connector. A connector that takes longer than 20 seconds is skipped for that run. Reddit often blocks requests without login and returns 403.
+Each fetch gets up to 20 items per connector. A connector over 20 seconds is skipped for that run. Reddit often blocks logged-out requests with 403.
 
-Connector settings are declared as typed fields in the registry. The dashboard renders a form from those fields, and the API rejects unknown keys and malformed values, so a typo cannot silently fall back to a default.
+Connector settings are typed fields in the registry. The dashboard renders a form from them. The API rejects unknown keys and malformed values, so a typo cannot silently fall back to a default.
 
-To add a connector, add an entry in `src/connectors/registry.rs`, declaring any settings with `.fields(...)`. If it needs a new API format, add an `Engine` in `src/connectors/mod.rs` and a parser in `src/parsers.rs`.
+To add a connector, add an entry in `src/connectors/registry.rs` and declare settings with `.fields(...)`. New API format: add an `Engine` in `src/connectors/mod.rs` and a parser in `src/parsers.rs`.
 
 ## API
 
-The web UI uses a JSON API. You can call it yourself. Login sets a `session` cookie that lasts 7 days.
+The web UI uses a JSON API. Call it yourself if you like. Login sets a `session` cookie, valid 7 days.
 
 | Method | Path | Notes |
 | --- | --- | --- |
@@ -274,7 +312,7 @@ bun run test
 bun run check
 ```
 
-End-to-end test. This needs Google Chrome. Start the backend with private fetch allowed, because the test serves its own RSS feed on localhost:
+End-to-end test. Needs Google Chrome. Allow private fetch: the test serves its own RSS feed on localhost.
 
 ```bash
 # terminal 1
@@ -289,7 +327,7 @@ cd frontend
 bun run test:e2e
 ```
 
-To test the release binary instead of the dev server, start it with `ALLOW_PRIVATE_FETCH=1` and run:
+Release binary instead of the dev server: start it with `ALLOW_PRIVATE_FETCH=1`, then run:
 
 ```bash
 cd frontend
@@ -298,7 +336,7 @@ BASE_URL=http://127.0.0.1:3000 bun run test:e2e
 
 ## Changing the API
 
-The frontend types are generated from the backend. After you change an API route or type, run:
+Frontend types are generated from the backend. After changing an API route or type, run:
 
 ```bash
 cd frontend
@@ -309,10 +347,10 @@ This updates `frontend/openapi.json` and `frontend/src/lib/api/schema.d.ts`. `ca
 
 ## Next steps
 
-- [ ] **Connector catalog in the database.** Store connector definitions in a `connectors` table that is synced from `registry.rs` at startup. Each user's row only holds what they changed. New users and new connectors get defaults without copying rows for every user. Retired connectors disappear cleanly.
-- [ ] **Benchmark harness.** Add a cargo example that starts the release server, sends load against a local mock RSS feed, and records latency and memory over time. This turns the numbers above into repeatable results and shows how memory grows with parallel logins.
-- [ ] **Public front page.** Let logged-out visitors see a read-only feed from one account set by a `DEFAULT_USER` variable, instead of being sent to the login page. The plan was written for the old server-rendered pages, so it needs a small public API route and an SPA page now.
-- [x] **Finish rusqlite_migration.** Done. Migrations run on startup, and old databases are upgraded once. Possible follow-ups:
+- [ ] **Connector catalog in the database.** Store connector definitions in a `connectors` table synced from `registry.rs` at startup. Each user's row holds only what they changed. New users and connectors get defaults without copying rows per user. Retired connectors disappear cleanly.
+- [ ] **Benchmark harness.** A cargo example that starts the release server, loads it against a local mock RSS feed, records latency and memory over time. Makes the numbers above repeatable. Shows memory growth under parallel logins.
+- [ ] **Public front page.** Logged-out visitors see a read-only feed from one account set by `DEFAULT_USER`, not the login page. The plan predates the SPA, so it needs a small public API route and an SPA page.
+- [x] **Finish rusqlite_migration.** Done. Migrations run on startup. Old databases upgrade once. Possible follow-ups:
   - Upgrade to newer `rusqlite` and `rusqlite_migration` versions.
   - Turn on SQLite foreign keys. The connector catalog work does this.
 
